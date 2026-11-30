@@ -198,7 +198,8 @@ void readNano() {
 // ---------------------------------------------------------------- setup/loop
 void setup() {
   Serial.begin(115200);     // USB debug
-  Serial2.begin(UART_BAUD); // UART to Nano (RX2=GPIO16, TX2=GPIO17)
+  // Pins must be explicit: esp32 core 3.x defaults UART2 to GPIO4/GPIO25 on the ESP32.
+  Serial2.begin(UART_BAUD, SERIAL_8N1, 16, 17); // UART to Nano (RX2=GPIO16, TX2=GPIO17)
 
   cmdTopic = String(TOPIC) + "/" + DEVICE_ID + "/commands";
   telTopic = String(TOPIC) + "/" + DEVICE_ID + "/telemetry";
