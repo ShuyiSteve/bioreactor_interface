@@ -403,7 +403,9 @@ mqttBridge.start({
     setDeviceStatus(device, statusText);
   },
   onAlert: (device, msg) => {
-    db.logEvent('warn', `Alert (${device}): ${msg.message || JSON.stringify(msg)}`);
+    // Keep the publisher's level (e.g. info/warn/error); the broker is public, so only accept a short word.
+    const level = typeof msg.level === 'string' && /^[a-z]{1,16}$/i.test(msg.level) ? msg.level.toLowerCase() : 'warn';
+    db.logEvent(level, `Alert (${device}): ${msg.message || JSON.stringify(msg)}`);
   },
 });
 
