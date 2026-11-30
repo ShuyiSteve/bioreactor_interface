@@ -41,6 +41,10 @@ def fit(df, mode="model", unlabelled=()):
     base = {}
     for n in vals[0]:
         s = df[n.split("_")[0] + "_in"] if n.endswith("_offset") else df.assign(v=[v[n] for v in vals])["v"].astype(float)
+        if s.dropna().empty:
+            # e.g. heater_power on the rig, which doesn't report heater energy
+            print(f"note: {n} can't be computed from this data, so it's left out")
+            continue
         med, mad = _med_mad(s)
         # an offset is 0 when nothing's wrong, so measure it against the sensor's own noise
         base[n] = (0.0 if n.endswith("_offset") else med, mad)
@@ -89,6 +93,8 @@ class Detector:
         """rec comes from load.parse_row. Returns (alert, {feature: z}). Missing readings keep the last state."""
         z = {}
         for n, x in self.fx.update(rec).items():
+            if n not in self.base:
+                continue
             med, mad = self.base[n]
             z[n] = float("nan") if x is None or math.isnan(x) else K * (x - med) / mad
         if self.pooled:

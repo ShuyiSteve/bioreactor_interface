@@ -10,3 +10,4 @@ date,stream,z_on,z_off,precision,recall,f1,tp,fp,fn,tn,file,variant,notes
 2026-11-25,single_fault,12.0,9.0,1.0,0.933,0.965,708,0,51,3502,data/single_fault_20261125_091936.csv,model/hysteresis,"whole 75 min log, partly tuned on"
 2026-11-25,three_faults,12.0,9.0,1.0,0.996,0.998,1830,0,8,2421,data/three_faults_20261125_091936.csv,model/hysteresis,"whole 75 min log, partly tuned on"
 2026-11-25,variable_setpoints,12.0,9.0,0.998,0.997,0.998,1832,3,5,2423,data/variable_setpoints_20261125_091936.csv,model/hysteresis,"whole 75 min log, partly tuned on"
+2026-11-30,three_faults,12.0,9.0,1.0,0.568,0.725,192,0,146,231,live,model/hysteresis,"live 14:44-14:54, started mid-fault: all 146 misses are that one fault, recall 0.98 after it"

@@ -7,10 +7,23 @@ PORT = 1883
 TOPIC = "bioreactor_sim/{stream}/telemetry/summary"
 STREAMS = ["nofaults", "single_fault", "three_faults", "variable_setpoints"]
 
-# Where --publish sends alerts, as {"level", "message"}. The dashboard server listens on
-# bioreactor/<device>/alerts on its own broker (its .env). To confirm with Kendrick.
+# --- Our rig (same broker). The Nano sends the simulator's JSON shape via the DevKitC,
+# without heater_energy_Wh, dosing_l or fault labels. Any name that isn't a simulator
+# stream is taken as a device id, e.g. python live.py bio1
+RIG_TOPIC = "bioreactor/{device}/telemetry"
+RIG_BASELINE_FILE = "baseline_rig.json"   # train.py --out, from a log of the rig running normally
+
+# Where --publish sends alerts, as {"level", "message"}. Agreed with Kendrick (30 Nov):
+# course broker, simulator alerts on bioreactor/sim/alerts. The server listens on
+# bioreactor/+/alerts. Rig alerts default to the device's own topic (not agreed yet).
 ALERTS_BROKER, ALERTS_PORT = "engf0001.cs.ucl.ac.uk", 1883
 ALERTS_TOPIC = "bioreactor/sim/alerts"
+RIG_ALERTS_TOPIC = "bioreactor/{device}/alerts"
+
+
+def topic_for(name):
+    """Telemetry topic for a simulator stream or a rig device id."""
+    return TOPIC.format(stream=name) if name in STREAMS else RIG_TOPIC.format(device=name)
 
 # --- Columns (flattened JSON keys, as in the logger's CSV) -----------------
 # None = auto-detect. Extra features can be added by name, e.g.

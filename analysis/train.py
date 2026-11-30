@@ -16,6 +16,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log")
     ap.add_argument("--unlabelled", nargs="*", default=[])
+    ap.add_argument("--polarity-from", metavar="BASELINE",
+                    help="take the fault polarity from another baseline when this data can't give it "
+                         "(no faulty unlabelled logs, e.g. the rig: --polarity-from baseline.json)")
+    ap.add_argument("--out", default=config.BASELINE_FILE,
+                    help=f"where to save (use {config.RIG_BASELINE_FILE} for the rig)")
     args = ap.parse_args()
     path = args.log
     df, cols = load_csv(path)
@@ -28,12 +33,18 @@ def main():
     others = [load_csv(p)[0].drop(columns=["label", "faults"]) for p in args.unlabelled]
     others = [d[d["t"] < d["t"].iloc[-1] * 0.5] for d in others]
     models = [detector.fit(df, m, others) for m in ("basic", "model")]
-    detector.save(models, cols, trained_on=path, n=len(df))
+    if args.polarity_from:
+        borrowed = detector.load("model", args.polarity_from)["polarity"]
+        for n, v in models[1]["polarity"].items():
+            if v is None:
+                models[1]["polarity"][n] = borrowed.get(n)
+                print(f"polarity {n}: {borrowed.get(n)} (from {args.polarity_from})")
+    detector.save(models, cols, args.out, trained_on=path, n=len(df))
     for m in models:
         print(f"{m['mode']:<14}{'median':>12}{'MAD':>12}   ({len(df)} samples)")
         for n, (a, b) in m["base"].items():
             print(f"  {n:<12}{a:>12.5f}{b:>12.5f}")
-    print(f"\nsaved -> {config.BASELINE_FILE}")
+    print(f"\nsaved -> {args.out}")
 
 
 if __name__ == "__main__":

@@ -112,6 +112,10 @@ def parse_row(row, cols):
     faults = active_faults(row, cols["faults"])
     for name, col in config.EXTRA.items():
         rec[name] = _num(row.get(col))
+    t = rec.get("time")
+    if t is not None and t < 1e9:
+        # the rig sends ms since the Nano booted when the DevKitC has no NTP time yet
+        rec["time"] = t / 1000.0
     rec["label"] = int(bool(faults))
     rec["faults"] = ",".join(faults)
     return rec
