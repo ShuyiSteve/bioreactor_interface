@@ -9,7 +9,7 @@ STREAMS = ["nofaults", "single_fault", "three_faults", "variable_setpoints"]
 
 # Where --publish sends alerts, as {"level", "message"}. The dashboard server listens on
 # bioreactor/<device>/alerts on its own broker (its .env). To confirm with Kendrick.
-ALERTS_BROKER, ALERTS_PORT = "broker.hivemq.com", 1883
+ALERTS_BROKER, ALERTS_PORT = "engf0001.cs.ucl.ac.uk", 1883
 ALERTS_TOPIC = "bioreactor/sim/alerts"
 
 # --- Columns (flattened JSON keys, as in the logger's CSV) -----------------
