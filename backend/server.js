@@ -8,7 +8,7 @@
 //   DB_PATH   SQLite file location (default backend/bioreactor.db)
 //   SIMULATE  "true" (default) to generate live demo data; "false" to disable
 //   SEED      "true" (default) to seed demo history if the DB is empty
-//   MQTT_URL      MQTT broker URL, e.g. "mqtt://broker.hivemq.com:1883" (disabled if unset)
+//   MQTT_URL      MQTT broker URL, e.g. "mqtt://engf0001.cs.ucl.ac.uk:1883" (disabled if unset)
 //   MQTT_TOPIC    MQTT topic prefix (default "bioreactor")
 //   MQTT_DEVICE_ID device id for outgoing MQTT commands (default "bio1")
 //

@@ -8,7 +8,7 @@
 //   <topic>/<deviceId>/alerts       Data Analysis -> server  ({ level?, message }) — proposed, to agree with Graham
 //
 // Environment variables:
-//   MQTT_URL         e.g. "mqtt://broker.hivemq.com:1883" (disabled if unset)
+//   MQTT_URL         e.g. "mqtt://engf0001.cs.ucl.ac.uk:1883" (disabled if unset)
 //   MQTT_TOPIC       topic prefix (default "bioreactor")
 //   MQTT_DEVICE_ID   device id used for outgoing commands (default "bio1")
 'use strict';

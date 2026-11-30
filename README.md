@@ -89,7 +89,7 @@ Backend environment variables:
 | `DB_PATH` | `backend/bioreactor.db` | SQLite file location |
 | `SIMULATE` | `true` | Set `false` to disable the live simulator |
 | `SEED` | `true` | Seed demo history when the DB is empty |
-| `MQTT_URL` | *(unset)* | MQTT broker, e.g. `mqtt://broker.hivemq.com:1883` |
+| `MQTT_URL` | *(unset)* | MQTT broker; the team uses the course broker `mqtt://engf0001.cs.ucl.ac.uk:1883` (UCL network or VPN) |
 | `MQTT_TOPIC` | `bioreactor` | MQTT topic prefix |
 | `MQTT_DEVICE_ID` | `bio1` | Device id used for outgoing MQTT commands |
 
@@ -244,8 +244,9 @@ calibration constants at the top.
 ### 2. `firmware/devkit_bridge/devkit_bridge.ino` (ESP32 DevKitC V4)
 
 Bridges UART to WiFi/MQTT. Edit `WIFI_SSID`, `WIFI_PASS`, `MQTT_BROKER`,
-`DEVICE_ID` and `TOPIC`. Public brokers from the spec: `broker.hivemq.com`,
-`test.mosquitto.org`, or `engf0001.cs.ucl.ac.uk` (UCL network only).
+`DEVICE_ID` and `TOPIC`. The team uses the course broker `engf0001.cs.ucl.ac.uk`
+(UCL network, eduroam or VPN only). For testing off campus, the public
+`broker.hivemq.com` also works, but anyone can read and publish on it.
 
 **UART link between the boards** (crossed, 115200 baud, line-delimited JSON):
 

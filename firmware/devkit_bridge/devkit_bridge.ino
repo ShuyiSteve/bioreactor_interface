@@ -45,7 +45,7 @@
 //   broker.hivemq.com      (public, no auth)
 //   test.mosquitto.org     (public, no auth)
 //   engf0001.cs.ucl.ac.uk  (UCL-only; use from the CS network)
-const char* MQTT_BROKER = "broker.hivemq.com";
+const char* MQTT_BROKER = "engf0001.cs.ucl.ac.uk";   // course broker (UCL network / eduroam or VPN)
 const int   MQTT_PORT   = 1883;
 
 const char* DEVICE_ID = "bio1";       // must match MQTT_DEVICE_ID on the server
