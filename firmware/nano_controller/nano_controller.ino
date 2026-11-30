@@ -375,7 +375,8 @@ void readCommands() {
 // ---------------------------------------------------------------- setup/loop
 void setup() {
   Serial.begin(115200);      // USB debug
-  Serial1.begin(UART_BAUD);  // UART to DevKitC bridge
+  // Pins must be explicit: esp32 core 3.x defaults ESP32-S3 UART1 to GPIO15/16, which the Nano does not break out.
+  Serial1.begin(UART_BAUD, SERIAL_8N1, D0, D1);  // UART to DevKitC bridge (RX = D0, TX = D1)
 
   pinMode(PIN_TEMP_ADC, INPUT);
   pinMode(PIN_PH_ADC, INPUT);
