@@ -3,12 +3,14 @@
 # the raw messages as .jsonl (the CSV drops fault counts missing from the first message).
 #   python log_stream.py nofaults        (30 min)
 #   python log_stream.py three_faults    (20+ min)
+#   python log_stream.py bio1            (our rig: any other name is a device id)
 import csv, json, os, sys, time
 import paho.mqtt.client as mqtt
 
 BROKER, PORT = "engf0001.cs.ucl.ac.uk", 1883
 STREAM = sys.argv[1] if len(sys.argv) > 1 else "nofaults"
-TOPIC = f"bioreactor_sim/{STREAM}/telemetry/summary"
+SIM = ["nofaults", "single_fault", "three_faults", "variable_setpoints"]
+TOPIC = f"bioreactor_sim/{STREAM}/telemetry/summary" if STREAM in SIM else f"bioreactor/{STREAM}/telemetry"
 os.makedirs("data", exist_ok=True)
 OUT = f"data/{STREAM}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
 
