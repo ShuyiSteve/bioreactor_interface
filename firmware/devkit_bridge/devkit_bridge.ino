@@ -148,10 +148,28 @@ void flushTelemetryBuffer() {
 
 // ---------------------------------------------------------------- uart -> mqtt
 // Route a line from the Nano: telemetry (has "seq") or ack (has "id"+"ok").
+// UART diagnostics, printed on the USB serial every 5 s: tells "nothing from the
+// Nano" (wiring / Nano not running) apart from garbage (no common GND, wrong baud).
+unsigned long uartBytes = 0, uartLines = 0, uartBad = 0, lastUartReport = 0;
+String lastBadLine = "";
+
+void reportUart() {
+  if (millis() - lastUartReport < 5000) return;
+  lastUartReport = millis();
+  Serial.printf("[uart] last 5 s: %lu bytes, %lu JSON lines, %lu bad lines\n", uartBytes, uartLines, uartBad);
+  if (uartBad > 0) Serial.printf("[uart] last bad line: %s\n", lastBadLine.c_str());
+  uartBytes = uartLines = uartBad = 0;
+}
+
 void handleNanoLine(const String& line) {
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, line);
-  if (err) return;
+  if (err) {
+    uartBad++;
+    lastBadLine = line.substring(0, 80);
+    return;
+  }
+  uartLines++;
 
   if (doc.containsKey("seq")) {
     // Telemetry: stamp the unix timestamps from NTP before publishing.
@@ -184,6 +202,7 @@ void handleNanoLine(const String& line) {
 void readNano() {
   while (Serial2.available()) {
     char c = (char)Serial2.read();
+    uartBytes++;
     if (c == '\n') {
       if (txLine.length() > 0) {
         handleNanoLine(txLine);
@@ -239,5 +258,6 @@ void loop() {
   }
 
   readNano();
+  reportUart();
   delay(5);
 }
