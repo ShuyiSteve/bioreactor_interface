@@ -106,6 +106,9 @@ ensureColumn('commands', 'applied', 'applied INTEGER');
 // ---------------------------------------------------------------------------
 
 function num(v, fallback = null) {
+  // null/undefined/'' mean "no value": Number(null) would otherwise give 0,
+  // which stored a failed temperature sensor as 0 °C.
+  if (v === null || v === undefined || v === '') return fallback;
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -230,7 +233,7 @@ function getSeries(param, rangeMs, points) {
   if (!col) throw new Error(`Unknown parameter: ${param}`);
   const since = Date.now() - rangeMs;
   const rows = db
-    .prepare(`SELECT ts, ${col} AS v FROM readings WHERE ts >= ? ORDER BY ts ASC`)
+    .prepare(`SELECT ts, ${col} AS v FROM readings WHERE ts >= ? AND ${col} IS NOT NULL ORDER BY ts ASC`)
     .all(since);
   return downsample(rows, Math.max(2, Number(points) || 120));
 }
