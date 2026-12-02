@@ -142,6 +142,7 @@ void updateStirring() {
   unsigned long period = periodAvg;
   interrupts();
 
+  now = micros();
   measuredRpm = (now - lastPulse > STOPPED_US || period == 0)
                     ? 0.0f
                     : 6e7f / ((float)period * PULSES_PER_REV);
