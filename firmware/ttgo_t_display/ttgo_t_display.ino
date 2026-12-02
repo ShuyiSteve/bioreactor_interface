@@ -80,6 +80,7 @@ void parseTelemetry(const String& s) {
 
   // New course shape: mean/min/max objects.
   if (doc["temperature_C"]["mean"].is<float>()) temperature = doc["temperature_C"]["mean"].as<float>();
+  else if (doc["temperature_C"].is<JsonObject>()) temperature = NAN;  // mean is null: sensor fault, show "--"
   else if (doc["temperature"].is<float>())      temperature = doc["temperature"].as<float>();
 
   if (doc["pH"]["mean"].is<float>()) ph = doc["pH"]["mean"].as<float>();
