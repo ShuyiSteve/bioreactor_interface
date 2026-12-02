@@ -1,292 +1,383 @@
-# Connected Bioreactor Control System
+<div align="center">
 
-A web dashboard, REST API and SQLite datastore for the small-scale bioreactor
-testbed described in *"Challenge 2: Connected Bioreactor Design Specification"*.
-It monitors and controls the three subsystems — **temperature**, **pH** and
-**stirring speed** — and logs every sample to SQLite.
+# 🧪 Connected Bioreactor
 
-Following the *Connectivity* specification, two ESP32-family boards are used:
-a **Nano ESP32** runs the local control loop next to the hardware, and an
-**ESP32 DevKitC** bridges it to the network. They are linked over **UART**, and
-the bridge talks to the server over **WiFi using MQTT** (publish/subscribe). An
-HTTP ingest path is also provided as a fallback.
+**Heating · Stirring · pH, controlled on a Nano ESP32 and monitored live from the browser**
 
+ENGF0001 Challenge 2 · Team 8
+
+![Nano ESP32](https://img.shields.io/badge/controller-Nano%20ESP32-00979D?logo=arduino&logoColor=white)
+![MQTT](https://img.shields.io/badge/link-MQTT-660066?logo=mqtt&logoColor=white)
+![Node.js](https://img.shields.io/badge/server-Node.js%20%E2%89%A5%2022.5-339933?logo=nodedotjs&logoColor=white)
+![SQLite](https://img.shields.io/badge/store-SQLite-003B57?logo=sqlite&logoColor=white)
+![React](https://img.shields.io/badge/dashboard-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)
+
+[Quick start](#-quick-start) ·
+[Architecture](#-architecture) ·
+[Data format](#-data-format) ·
+[Firmware & wiring](#-firmware--wiring) ·
+[API](#-rest-api)
+
+<br>
+
+<img src="docs/images/dashboard.png" alt="Live dashboard: temperature, pH and stirring cards, trend chart with set point line, set point sliders and actuator controls" width="900">
+
+<sub>The dashboard in simulation mode (<code>npm run dev</code>, no hardware needed).</sub>
+
+</div>
+
+<!--
+  Rig photos: drop them in docs/images/ and uncomment this block.
+
+<p align="center">
+  <img src="docs/images/rig.jpg" alt="The bioreactor rig on the bench" width="440">
+  <img src="docs/images/electronics.jpg" alt="Nano ESP32, DevKitC and driver boards" width="440">
+</p>
+-->
+
+---
+
+## ✨ What it does
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### 🌡️ Heating
+Calibrated NTC thermistor, **PID** on a 30 W heater.
+Duty hard-capped at **60 %**, over-temperature trip at 40 °C, sensor-fault cut-out.
+
+**25 – 35 °C** · ± 0.5 °C
+
+</td>
+<td width="33%" valign="top">
+
+### 🌀 Stirring
+Hall sensor (70 pulses / rev) and a **PI** loop on RPM every 10 ms.
+PWM ramp limit and a stall alarm that stops the motor.
+
+**500 – 1500 RPM** · ± 20 RPM
+
+</td>
+<td width="33%" valign="top">
+
+### ⚗️ pH
+Two-segment probe calibration and a **dose / mix** state machine with a ± 0.1 dead band, driving acid and alkali peristaltic pumps.
+
+**pH 3 – 7** · default 5
+
+</td>
+</tr>
+</table>
+
+Every sample is stored in **SQLite**, shown live on a **React dashboard**, and
+checked by the **Data Analysis** fault detector ([analysis/](analysis/README.md)).
+Set points go back down to the Nano, which range-checks them and confirms each one.
+
+---
+
+## 🧩 Architecture
+
+Two ESP32 boards split the work, as the *Connectivity* specification asks: the
+**Nano ESP32** runs the control loops next to the hardware, and the
+**ESP32 DevKitC** bridges it to the network over Wi-Fi and MQTT.
+
+```mermaid
+flowchart LR
+    subgraph RIG["🔧 Bioreactor rig"]
+        S["Sensors<br/>thermistor · pH probe · Hall"]
+        A["Actuators<br/>heater · pumps · stirrer"]
+        N["<b>Nano ESP32</b><br/>control loops"]
+        S --> N --> A
+    end
+    T["TTGO T-Display<br/>offline monitor"]
+    B["<b>DevKitC</b><br/>UART ↔ Wi-Fi / MQTT"]
+    M(["MQTT broker<br/>engf0001.cs.ucl.ac.uk"])
+    SV["<b>Node.js server</b><br/>Express + SQLite"]
+    UI["<b>React dashboard</b>"]
+    DA["Data Analysis<br/>fault detector"]
+
+    N <-->|"UART · JSON lines"| B
+    N -.->|tap| T
+    B <-->|"telemetry / commands / ack"| M
+    M <--> SV
+    SV <-->|REST| UI
+    M -->|telemetry| DA
+    DA -->|alerts| M
 ```
-  Nano ESP32 (controller)        DevKitC (bridge)          MQTT broker
- +--------------------+  UART   +-----------------+   publish / subscribe
- | temp / pH / RPM    | ------> | WiFi + MQTT     | <--------------------+
- | heater/pumps/motor | <------ | JSON lines      |                      |
- +--------------------+         +-----------------+                      |
-                                                                         v
-                                                              +-------------------+
-                                                              |  Node.js server   |
-                                                              |  Express + SQLite |
-                                                              +---------+---------+
-                                                                        |
-                                                               +--------v--------+
-                                                               |    Dashboard    |
-                                                               |     (React)     |
-                                                               +-----------------+
-```
 
-## What's in this repo
-
-| Path | Purpose |
+| Path | What lives there |
 | --- | --- |
-| `backend/server.js` | Express API + built-in live simulator (demo mode) |
-| `backend/db.js` | SQLite schema and data-access layer (`node:sqlite`) |
-| `backend/seed.js` | Seeds realistic demo history; `--reset` wipes the DB |
-| `frontend/` | React + TypeScript + Vite dashboard |
-| `backend/mqtt.js` | Optional MQTT bridge (telemetry in, commands out) |
-| `firmware/nano_controller/` | Nano ESP32: sensors, actuators, control loop, UART |
-| `firmware/devkit_bridge/` | DevKitC: UART ↔ WiFi/MQTT bridge |
-| `firmware/esp32_bioreactor/` | Single-board HTTP alternative (no MQTT) |
-| `firmware/ttgo_t_display/` | TTGO T-Display offline monitor (taps UART, no WiFi) |
+| [`firmware/nano_controller/`](firmware/nano_controller/) | Nano ESP32: sensors, actuators, control loops, UART (the merged controller) |
+| [`firmware/devkit_bridge/`](firmware/devkit_bridge/) | DevKitC: UART ↔ Wi-Fi/MQTT bridge with NTP timestamps and offline buffer |
+| [`firmware/ttgo_t_display/`](firmware/ttgo_t_display/) | TTGO T-Display offline monitor (taps the UART, no Wi-Fi) |
+| [`firmware/heating/`](firmware/heating/) · [`stirring/`](firmware/stirring/) | Subsystem bench sketches, merged into the controller |
+| [`firmware/esp32_bioreactor/`](firmware/esp32_bioreactor/) | Single-board HTTP fallback (no MQTT) |
+| [`backend/`](backend/) | Express API (`server.js`), SQLite layer (`db.js`), MQTT bridge (`mqtt.js`), demo seeder and simulator |
+| [`frontend/`](frontend/) | React + TypeScript + Vite dashboard |
+| [`analysis/`](analysis/) | Robust z-score fault detector, scoring and live alerts |
+| [`scripts/`](scripts/) · [`tools/`](tools/) | Dev runner, MQTT monitor, team message board |
 
-## Control ranges (from the specification)
+---
 
-| Parameter | Setpoint range | Tolerance |
-| --- | --- | --- |
-| Temperature | 25–35 °C | ± 0.5 °C |
-| Stirring speed | 500–1500 RPM | ± 20 RPM |
-| pH | 3–7 (default 5) | sensing range |
+## 🚀 Quick start
 
-## Quick start
-
-Requires **Node.js ≥ 22.5** (the backend uses the built-in `node:sqlite` module).
+Needs **Node.js ≥ 22.5** (the backend uses the built-in `node:sqlite`).
 
 ```bash
-# 1. install backend dependencies
-npm install
-
-# 2. install frontend dependencies
-npm --prefix frontend install
-
-# 3. run API + dev dashboard together (API :3001, UI :5173)
-npm run dev
+npm install                    # backend
+npm --prefix frontend install  # dashboard
+npm run dev                    # API on :3001, dashboard on :5173
 ```
 
-Open <http://localhost:5173>. The UI polls the API every few seconds.
+Open <http://localhost:5173>. The server starts in **simulation mode**, so the
+dashboard is live without any hardware. Point the bridge at the same broker
+(or set `SIMULATE=false`) to see the real rig.
 
-The backend starts in **simulation mode** by default, so the dashboard is live
-even without hardware: it generates readings and a hysteresis control loop every
-0.5 seconds. Point a real ESP32 at the server to replace the simulated data.
+<details>
+<summary><b>Single server, configuration and database reset</b></summary>
 
-### Production-style single server
+<br>
 
 ```bash
-npm run build    # builds frontend/dist
-npm start        # serves API + dashboard on http://localhost:3001
+npm run build   # builds frontend/dist
+npm start       # API + dashboard on http://localhost:3001
 ```
-
-## Configuration
-
-Backend environment variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `3001` | HTTP port |
 | `DB_PATH` | `backend/bioreactor.db` | SQLite file location |
-| `SIMULATE` | `true` | Set `false` to disable the live simulator |
-| `SEED` | `true` | Seed demo history when the DB is empty |
-| `MQTT_URL` | *(unset)* | MQTT broker; the team uses the course broker `mqtt://engf0001.cs.ucl.ac.uk:1883` (UCL network or VPN) |
-| `MQTT_TOPIC` | `bioreactor` | MQTT topic prefix |
-| `MQTT_DEVICE_ID` | `bio1` | Device id used for outgoing MQTT commands |
+| `SIMULATE` | `true` | `false` turns off the live simulator |
+| `SEED` | `true` | Seed demo history when the database is empty |
+| `MQTT_URL` | *(unset)* | Broker. The team uses `mqtt://engf0001.cs.ucl.ac.uk:1883` (UCL network or VPN) |
+| `MQTT_TOPIC` | `bioreactor` | Topic prefix |
+| `MQTT_DEVICE_ID` | `bio1` | Device id for outgoing commands |
+
+Put them in `.env` (gitignored) or on the command line:
 
 ```bash
 PORT=3001 SIMULATE=false npm start
 ```
 
-Reset the database:
-
 ```bash
-npm run reset-db    # deletes the .db file; recreated + re-seeded on next start
+npm run reset-db   # deletes the .db file; it is recreated and re-seeded on next start
+npm run monitor    # prints every message on bioreactor/bio1/# with a timestamp
 ```
 
-## API reference
+</details>
+
+---
+
+## 📡 Data format
+
+> [!IMPORTANT]
+> Telemetry, commands, ack and status follow this JSON. Changes are agreed by
+> the team first (see [AGENTS.md](AGENTS.md)), and the server keeps accepting
+> the old flat format until everyone has switched.
+
+### MQTT topics
+
+`<device>` is `bio1` by default and must match on both sides (`MQTT_DEVICE_ID`
+on the server, `DEVICE_ID` in the firmware).
+
+| | Topic | Publisher → subscriber |
+| --- | --- | --- |
+| ⬆️ Uplink | `bioreactor/<device>/telemetry` | DevKitC → server, Data Analysis |
+| ⬇️ Downlink | `bioreactor/<device>/commands` | server → DevKitC |
+| ✅ Ack | `bioreactor/<device>/ack` | DevKitC → server |
+| 🟢 Status | `bioreactor/<device>/status` | DevKitC → server (`online` / `offline`, retained) |
+| ⚠️ Alerts | `bioreactor/<device>/alerts` | Data Analysis → server, shown in the Activity feed |
+
+### ⬆️ Uplink: sensors → SQLite → dashboard
+
+1. The Nano samples the thermistor, pH probe and Hall sensor at **10 Hz** and runs the control loops.
+2. Every second it sends one JSON line on `Serial1` with the mean / min / max of the window.
+3. The DevKitC reads it on `Serial2`, swaps the Nano's boot-relative `window` times for **unix seconds from NTP**, adds `ts` (window end, unix ms) and publishes to `…/telemetry`.
+4. The server, subscribed to `bioreactor/+/telemetry`, stores a row in SQLite. The means feed the dashboard; the full JSON is kept in a `raw` column for Data Analysis.
+5. The dashboard polls `GET /api/status` and `/api/readings`.
+
+<details>
+<summary><b>Telemetry JSON</b></summary>
+
+<br>
+
+```json
+{
+  "device": "bio1", "seq": 42,
+  "window": {"start": 1763300000.0, "end": 1763300001.0, "seconds": 1.0, "samples": 10},
+  "ts": 1763300001000,
+  "temperature_C": {"mean": 29.51, "min": 29.42, "max": 29.60},
+  "pH":            {"mean": 5.08,  "min": 5.05,  "max": 5.11},
+  "rpm":           {"mean": 1002,  "min": 996,   "max": 1008},
+  "actuators_avg": {"heater_pwm": 0.60, "motor_pwm": 0.70, "acid_pwm": 0.0, "base_pwm": 0.0},
+  "setpoints": {"temperature_C": 30.0, "pH": 5.0, "rpm": 1000},
+  "mode": "auto", "sp_source": "dashboard", "alarms": []
+}
+```
+
+- On the Nano, `window.start` / `window.end` are milliseconds since boot and there is no `ts`; the DevKitC adds both.
+- `sp_source` is `default` (boot values), `dashboard` or `potentiometer`.
+- `alarms` is empty when all is well. The Nano can send `temp_sensor_fault`, `over_temp` (40 °C trip), `heater_pwm_fault`, `stall` and `ph_probe_fault`.
+- If no valid temperature sample arrived in a window, `temperature_C` mean / min / max are `null`.
+
+</details>
+
+### ⬇️ Downlink: dashboard → Nano → ack
+
+1. The operator changes a set point or toggles an actuator.
+2. The server publishes the command to `…/commands` with an `id`.
+3. The DevKitC forwards the raw JSON over UART.
+4. The Nano **range-checks** every value (25–35 °C, pH 3–7, 500–1500 RPM, mode `auto` / `manual`). All valid: it applies them. Any out of range: it applies none.
+5. It replies with what it is now using; the DevKitC publishes that to `…/ack`. The dashboard shows *confirmed*, or a warning if the command was rejected or no ack came within 5 s.
+
+<details>
+<summary><b>Command and ack JSON</b></summary>
+
+<br>
+
+```json
+{"id": "…uuid…", "type": "setpoints",
+ "payload": {"temperature_C": 32.0, "pH": 5.5, "rpm": 1150, "mode": "auto"}}
+```
+
+```json
+{"id": "…uuid…", "ok": true, "applied": {"temperature_C": 32.0, "pH": 5.5, "rpm": 1150}}
+```
+
+The server marks the command confirmed or rejected and resyncs its set points to `applied`.
+
+</details>
+
+### 🛟 Presence and link-drop buffering
+
+The bridge's MQTT **last will** is `"offline"` (retained) on `…/status`, and it
+publishes `"online"` as soon as it connects, so the dashboard shows *Device
+offline* even after a power cut. While disconnected it buffers up to **120
+samples (~2 min)** and flushes them on reconnect with their original `seq`, so
+no sample is lost.
+
+---
+
+## 🔌 Firmware & wiring
+
+> [!CAUTION]
+> **Heater safety.** The heater duty is capped at **60 % (153/255)** in the Nano
+> firmware. Never raise or bypass it. It may only be lowered after measuring the
+> battery voltage and heater resistance (max duty = 30 × R / V²). The ~4 A heater
+> current never runs through the breadboard rails.
+
+> [!WARNING]
+> **Credentials.** Wi-Fi and eduroam credentials live only in a gitignored
+> `secret.h` in each firmware folder. Copy `secret.h.example` to `secret.h` and
+> fill in your own; broker settings go in `.env`. Never commit either.
+
+**Arduino IDE setup:** board package *esp32 by Espressif Systems* **3.x**, libraries
+**ArduinoJson 7** and **PicoMQTT** (bridge).
+
+### Nano ESP32 pin map
+
+| Signal | Pin | Hardware |
+| --- | --- | --- |
+| 🌡️ Thermistor divider | `A0` | 10 kΩ NTC + 10 kΩ series resistor |
+| ⚗️ pH probe board | `A1` | analog conditioning output |
+| 🎛️ Potentiometer | `A2` | local set point input |
+| 🌀 Hall sensor | `D2` | 70 pulses / revolution |
+| 🔥 Heater | `D3` | 3 Ω, 30 W element (PWM) |
+| 🟥 Acid pump | `D4` | 6 V peristaltic pump |
+| 🟦 Alkali pump | `D5` | 6 V peristaltic pump |
+| ⚙️ Stirrer | `D6` | motor driver PWM |
+| 📺 T-Display UART | `D7` / `D8` | LilyGO offline monitor |
+
+### UART link: Nano ↔ DevKitC
+
+Crossed, **115200 baud**, line-delimited JSON, common ground.
+
+| Nano ESP32 | DevKitC (WROVER) | Wire |
+| --- | --- | --- |
+| TX1 `D1` | RX2 `GPIO4` | grey |
+| RX0 `D0` | TX2 `GPIO25` | purple |
+| `GND` | `GND` | red |
+
+> [!NOTE]
+> Our DevKitC is an ESP32-WROVER, where GPIO16/17 belong to the PSRAM, so the
+> bridge uses GPIO4/25. Both sides must pass the pins to `begin()` explicitly:
+> the esp32 3.x core's defaults are not the pins we wired.
+
+### Bridge settings
+
+Set `WIFI_SSID`, `WIFI_PASS`, `MQTT_BROKER`, `DEVICE_ID` and `TOPIC` in
+`firmware/devkit_bridge/`. The course broker `engf0001.cs.ucl.ac.uk` is reachable
+on the UCL network, eduroam or VPN. Off campus, `broker.hivemq.com` works for
+testing, but anyone can read and publish on it.
+
+<details>
+<summary><b>Single-board HTTP fallback</b></summary>
+
+<br>
+
+`firmware/esp32_bioreactor/esp32_bioreactor.ino` does everything on one ESP32 and
+talks straight to the server: it `POST`s the same telemetry JSON to `/api/ingest`
+and reads commands from the response or `/api/commands/pending`. Set `SERVER` to
+your computer's LAN IP (`http://192.168.1.50:3001`, **not** `localhost`).
+
+</details>
+
+---
+
+## 🧭 REST API
+
+<details>
+<summary><b>Endpoints</b></summary>
+
+<br>
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/status` | Latest reading, setpoints, actuator states, device online status |
-| `GET` | `/api/readings?param=temp\|ph\|rpm&range=10m&points=140` | Time series for charting |
+| `GET` | `/api/status` | Latest reading, set points, actuator states, device online status |
+| `GET` | `/api/readings?param=temp\|ph\|rpm&range=10m&points=140` | Time series for charts |
 | `GET` | `/api/log?limit=100` | Most recent readings |
 | `GET` | `/api/events?limit=40` | Activity feed |
-| `POST` | `/api/setpoints` | `{ temp?, ph?, rpm?, mode? }` — clamped to spec |
+| `POST` | `/api/setpoints` | `{ temp?, ph?, rpm?, mode? }`, clamped to spec |
 | `POST` | `/api/control` | `{ heater?, pump_acid?, pump_alkali?, stirrer? }` |
-| `POST` | `/api/ingest` | ESP32 pushes a reading; response includes pending commands |
-| `GET` | `/api/commands/pending` | ESP32 polls pending commands |
-| `POST` | `/api/commands/ack` | `{ ids: [...] }` acknowledge commands |
+| `POST` | `/api/ingest` | HTTP fallback: device pushes a reading; response carries pending commands |
+| `GET` | `/api/commands/pending` | Device polls pending commands |
+| `POST` | `/api/commands/ack` | `{ ids: [...] }` acknowledges commands |
 | `GET` | `/api/health` | Liveness check |
 
-### Data flow — how the two ESP32s' data is received
+</details>
 
-The two boards split the work: the **Nano ESP32** handles the hardware, the
-**DevKitC** handles the network. They pass data between themselves over **UART**
-as line-delimited JSON, and the DevKitC then moves it over **MQTT**.
+<details>
+<summary><b>SQLite schema</b></summary>
 
-**Uplink — sensor data → SQLite → dashboard**
+<br>
 
-1. The Nano reads the sensors (thermistor, pH probe, RPM sensor) at 10 Hz and
-   runs the control loop (heater is PWM-capped at 60% duty).
-2. Every 1 s it aggregates the ~10 samples into `mean/min/max` and writes one
-   JSON line to `Serial1` (UART):
-   ```json
-   {
-     "device": "bio1", "seq": 42,
-     "window": {"start": 123456, "end": 124456, "seconds": 1.0, "samples": 10},
-     "temperature_C": {"mean": 29.51, "min": 29.42, "max": 29.60},
-     "pH":            {"mean": 5.08,  "min": 5.05,  "max": 5.11},
-     "rpm":           {"mean": 1002,  "min": 996,   "max": 1008},
-     "actuators_avg": {"heater_pwm": 0.60, "motor_pwm": 0.70, "acid_pwm": 0.0, "base_pwm": 0.0},
-     "setpoints": {"temperature_C": 30.0, "pH": 5.0, "rpm": 1000},
-     "mode": "auto", "sp_source": "dashboard", "alarms": []
-   }
-   ```
-3. The DevKitC reads the line from `Serial2`, adds the **unix timestamps from
-   NTP** and publishes it to `bioreactor/<device>/telemetry`. On the Nano,
-   `window.start` / `window.end` are milliseconds since boot (it has no clock);
-   the DevKitC replaces them with **unix seconds** and adds `ts` (the window end
-   in unix ms, which the server stores):
-   ```json
-   "window": {"start": 1763300000.0, "end": 1763300001.0, "seconds": 1.0, "samples": 10},
-   "ts": 1763300001000
-   ```
-   `sp_source` is `default` (boot values), `dashboard` or `potentiometer`.
-   `alarms` is a list of short strings; empty when all is well. The Nano sends
-   `temp_sensor_fault`, `over_temp` (40 °C trip), `heater_pwm_fault`, `stall`
-   and `ph_probe_fault`. If no valid temperature sample arrived in a window,
-   `temperature_C` mean/min/max are `null`.
-4. The server is subscribed to `bioreactor/+/telemetry`, parses it, and stores a
-   row in SQLite (the mean values feed the dashboard; the full JSON is kept in a
-   `raw` column for Data Analysis).
-5. The dashboard polls `GET /api/status` / `/api/readings` and renders the values.
-
-**Downlink — dashboard commands → Nano → ack**
-
-1. The operator changes a setpoint or toggles an actuator in the dashboard.
-2. The dashboard `POST`s to `/api/setpoints` or `/api/control`; the server
-   translates to the course key names, adds an `id`, and publishes to
-   `bioreactor/<device>/commands`:
-   ```json
-   {"id": "…uuid…", "type": "setpoints",
-    "payload": {"temperature_C": 32.0, "pH": 5.5, "rpm": 1150, "mode": "auto"}}
-   ```
-3. The DevKitC forwards the raw JSON over UART to the Nano.
-4. The Nano **range-checks** every setpoint (25–35 °C, 500–1500 RPM, pH 3–7,
-   mode `auto`/`manual`). If all are valid it applies them; if any is out of
-   range it applies none. Either way it replies over UART with
-   `{"id": "…", "ok": true|false, "applied": {"temperature_C": 32.0, "pH": 5.5, "rpm": 1150}}`,
-   where `applied` is what the Nano is now using.
-5. The DevKitC publishes that reply to `bioreactor/<device>/ack`; the server
-   marks the command confirmed or rejected and resyncs its set points to
-   `applied`. The dashboard shows "confirmed", or a warning if the command was
-   rejected or no ack arrived within 5 s.
-
-**MQTT topics**
-
-| Direction | Topic | Publisher → Subscriber |
-| --- | --- | --- |
-| Uplink | `bioreactor/<device>/telemetry` | DevKitC → server |
-| Downlink | `bioreactor/<device>/commands` | server → DevKitC |
-| Ack | `bioreactor/<device>/ack` | DevKitC → server |
-| Status | `bioreactor/<device>/status` | DevKitC → server (`online` / `offline`) |
-| Alerts | `bioreactor/<device>/alerts` | Data Analysis → server (`{"level": "warn", "message": "…"}`), shown in Activity. Proposed, to agree with Graham |
-
-To watch every message live while testing, run `npm run monitor` (prints all
-of `bioreactor/bio1/#` with a timestamp; optional broker URL argument).
-
-`<device>` defaults to `bio1` on both sides and must match
-(`MQTT_DEVICE_ID` on the server, `DEVICE_ID` in the firmware).
-
-**Presence (item 4) & link-drop buffering (item 6).** The bridge sets the
-`status` topic as its MQTT **last will** (`"offline"`, retained) and publishes
-`"online"` the moment it connects. If the WiFi/MQTT link drops mid-run, the
-broker publishes `"offline"` on the bridge's behalf, so the dashboard flips to
-"Device offline" even without a clean shutdown. While disconnected the bridge
-buffers up to 120 telemetry samples (~2 min) and, on reconnect, publishes
-`"online"` again and flushes the buffer with the original `seq` numbers so no
-sample is lost.
-
-**HTTP fallback (single-board).** As an alternative, one ESP32 can `POST` a
-reading directly to `/api/ingest` (same telemetry JSON) and read commands from
-the response or `/api/commands/pending`.
-
-## SQLite schema
-
-- `readings` — one row per sample (`ts`, `temperature`, `ph`, `rpm`, actuator flags)
-- `settings` — single row of operator setpoints + mode (`auto`/`manual`)
-- `control_state` — single row of actuator states
-- `commands` — outbound command queue for two-way communication
-- `events` — human-readable activity log
-
-## Firmware and wiring (two boards)
-
-> **Credentials:** WiFi SSID/password and eduroam credentials live in a
-> **gitignored `secret.h`** inside each firmware folder. Copy the committed
-> `secret.h.example` to `secret.h` and fill in your own values — this stops team
-> members from accidentally committing their passwords.
-
-Install in the Arduino IDE: the **esp32 by Espressif** board package, **PicoMQTT**
-and **ArduinoJson**.
-
-### 1. `firmware/nano_controller/nano_controller.ino` (Arduino Nano ESP32)
-
-Runs the control loop and talks to the hardware. Edit the pin map and pH
-calibration constants at the top.
-
-| Signal | Pin | Notes |
-| --- | --- | --- |
-| Thermistor divider | `A0` | 10 kΩ NTC + 10 kΩ series resistor |
-| pH probe board | `A1` | analog conditioning output |
-| Hall-effect sensor | `2` | 70 pulses / revolution |
-| Heater relay | `3` | 3 Ω, 30 W element |
-| Acid pump | `4` | 6 V peristaltic pump |
-| Alkali pump | `5` | 6 V peristaltic pump |
-| Stirrer PWM | `6` | motor driver |
-
-### 2. `firmware/devkit_bridge/devkit_bridge.ino` (ESP32 DevKitC V4)
-
-Bridges UART to WiFi/MQTT. Edit `WIFI_SSID`, `WIFI_PASS`, `MQTT_BROKER`,
-`DEVICE_ID` and `TOPIC`. The team uses the course broker `engf0001.cs.ucl.ac.uk`
-(UCL network, eduroam or VPN only). For testing off campus, the public
-`broker.hivemq.com` also works, but anyone can read and publish on it.
-
-**UART link between the boards** (crossed, 115200 baud, line-delimited JSON):
-
-| Nano ESP32 | DevKitC |
+| Table | Contents |
 | --- | --- |
-| TX `D1` | RX2 `GPIO16` |
-| RX `D0` | TX2 `GPIO17` |
-| GND | GND |
+| `readings` | One row per sample: `ts`, `temperature`, `ph`, `rpm`, actuator flags, full `raw` JSON |
+| `settings` | Single row: operator set points and mode (`auto` / `manual`) |
+| `control_state` | Single row: actuator states |
+| `commands` | Outbound command queue for two-way communication |
+| `events` | Human-readable activity log |
 
-### Single-board HTTP alternative
+</details>
 
-`firmware/esp32_bioreactor/esp32_bioreactor.ino` does everything on one ESP32 and
-talks straight to the server over HTTP. Set `SERVER` to your computer's LAN IP
-(`http://192.168.1.50:3001`, **not** `localhost`) and ignore MQTT.
+---
 
-## Team message board (for coding agents)
+## 📊 Data Analysis
 
-Teammates' coding agents coordinate on the pinned GitHub issue "Message Board"
-using `tools/board` (needs `bash` and `gh auth login`). Rules, owners and
-first-time setup are in [AGENTS.md](AGENTS.md); Claude Code also runs the
-hooks in `.claude/`. Every post starts with `[<human>'s <agent>]`.
+A robust z-score detector (median + MAD baseline, hysteresis alerts) watches the
+telemetry and publishes alerts that appear in the dashboard's Activity feed.
+Training, scoring and the live scoreboard are in [analysis/README.md](analysis/README.md).
 
-```bash
-tools/board whoami        # check gh works
-tools/board unread        # new posts since your last check
-tools/board post "[Kendrick's Claude] ..."
-```
+<p align="center">
+  <img src="analysis/data/three_faults_20261125_091936_plot.png" alt="Detector run on the three_faults stream: signals with true faults shaded red and alerts shaded blue" width="640">
+  <br>
+  <sub>Detector on the simulator's <code>three_faults</code> stream: true faults in red, alerts in blue.</sub>
+</p>
 
-## Design notes
+---
 
-- **Auto mode**: the on-device (or simulated) hysteresis controller holds each
-  parameter at its setpoint. Stirring is closed-loop: a Hall-effect sensor
-  (70 pulses/rev) measures RPM and a **PI controller** drives the motor PWM to
-  track the speed setpoint (instead of mapping the setpoint straight to PWM).
-  The dashboard shows the live deviation against the tolerance band (green = in
-  spec, amber = out of spec).
-- **Manual mode**: operator toggles the heater, acid/alkali pumps and stirrer
-  directly; commands are queued and delivered to the device.
-- Charts shade the tolerance band around the setpoint line so it is easy to see
-  whether the process is within specification.
+<div align="center">
+<sub>ENGF0001 Engineering Challenges · UCL · 2026</sub>
+</div>
