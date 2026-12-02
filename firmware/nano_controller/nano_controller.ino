@@ -480,7 +480,7 @@ void applyCommand(const JsonDocument& cmd) {
     // Direct actuator control is only accepted in manual mode.
     bool ok = (mode == "manual");
     if (ok) {
-      if (p["heater_pwm"].is<float>()) Heating::manualDuty = constrain(p["heater_pwm"].as<float>(), 0.0f, 1.0f);
+      if (p["heater_pwm"].is<float>()) Heating::manualDuty = constrain(p["heater_pwm"].as<float>(), 0.0f, HeatingConfig::MAX_DUTY);
       if (p["motor_pwm"].is<float>()) manualMotorTarget = (int)(constrain(p["motor_pwm"].as<float>(), 0.0f, 1.0f) * STIR_PWM_MAX);
       if (p["acid_pwm"].is<float>()) manualAcid = (int)(constrain(p["acid_pwm"].as<float>(), 0.0f, 1.0f) * 255);
       if (p["base_pwm"].is<float>()) manualBase = (int)(constrain(p["base_pwm"].as<float>(), 0.0f, 1.0f) * 255);
