@@ -230,6 +230,10 @@ void samplePh() {
   float mv = analogReadMilliVolts(PIN_PH_ADC);
   probeOk = (mv >= PROBE_MV_MIN && mv <= PROBE_MV_MAX);
   phLatest = voltsToPh(mv / 1000.0f);
+  if (!probeOk) {
+    phBufN = phBufI = 0;
+    return;
+  }
   phBuf[phBufI] = phLatest;
   phBufI = (phBufI + 1) % PH_AVG_N;
   if (phBufN < PH_AVG_N) phBufN++;
