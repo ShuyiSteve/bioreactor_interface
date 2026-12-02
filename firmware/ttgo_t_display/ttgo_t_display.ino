@@ -66,8 +66,11 @@ String lineTelemetry = "";
 String lineCommands = "";
 
 // Last-drawn values (redraw only on change -> no flicker).
-float dTemp = NAN, dPh = NAN, dRpm = NAN;
-float dSpTemp = NAN, dSpPh = NAN, dSpRpm = NAN;
+// UNDRAWN is never a real reading and is not NaN, so the first render always
+// draws every column, including "--" for values not received yet.
+const float UNDRAWN = -1e9f;
+float dTemp = UNDRAWN, dPh = UNDRAWN, dRpm = UNDRAWN;
+float dSpTemp = UNDRAWN, dSpPh = UNDRAWN, dSpRpm = UNDRAWN;
 bool dHeater = false, dAcid = false, dAlkali = false, dStirrer = false;
 bool dStale = true;
 
@@ -146,8 +149,13 @@ void pump(HardwareSerial& port, String& buf, bool isTelemetry) {
 }
 
 // ---------------------------------------------------------------- drawing
+// NaN-aware equality: NaN == NaN is false, which would redraw "--" every loop.
+bool sameValue(float a, float b) {
+  return (isnan(a) && isnan(b)) || a == b;
+}
+
 void drawValue(int cx, float v, int dec, float sp, int spDec, float* lastV, float* lastSp) {
-  if (v == *lastV && sp == *lastSp) return;   // unchanged
+  if (sameValue(v, *lastV) && sameValue(sp, *lastSp)) return;   // unchanged
   *lastV = v;
   *lastSp = sp;
 
