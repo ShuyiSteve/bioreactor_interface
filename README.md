@@ -152,7 +152,10 @@ as line-delimited JSON, and the DevKitC then moves it over **MQTT**.
    "ts": 1763300001000
    ```
    `sp_source` is `default` (boot values), `dashboard` or `potentiometer`.
-   `alarms` is a list of short strings; empty when all is well.
+   `alarms` is a list of short strings; empty when all is well. The Nano sends
+   `temp_sensor_fault`, `over_temp` (40 °C trip), `heater_pwm_fault`, `stall`
+   and `ph_probe_fault`. If no valid temperature sample arrived in a window,
+   `temperature_C` mean/min/max are `null`.
 4. The server is subscribed to `bioreactor/+/telemetry`, parses it, and stores a
    row in SQLite (the mean values feed the dashboard; the full JSON is kept in a
    `raw` column for Data Analysis).
