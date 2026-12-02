@@ -1,8 +1,8 @@
 // heating.h: Heating module (Yuhan, Rayyan), copied from firmware/heating/heating.ino
-// (30 Nov version) for the merged nano_controller. Keep the two in step: change
-// tuning or calibration here and in firmware/heating/heating.ino.
+// (heating-v4, PR #10, 2 Dec) for the merged nano_controller. Keep the two in
+// step: change tuning or calibration here and in firmware/heating/heating.ino.
 //
-// Changes from heating.ino for integration (2 Dec):
+// Changes from heating.ino for integration:
 //  - The standalone USB bench wrapper (setup/loop) is left out.
 //  - Manual mode hook: when Heating::manualMode is true, the PID is skipped and
 //    Heating::manualDuty is applied instead. The 60% cap, sensor-fault and
@@ -44,16 +44,18 @@ constexpr float TEMP_OFFSET_C = 0.0f; // keep 0 after two-point calibration
 // true:  3V3 -> NTC -> A0 -> fixed R -> GND (nano_controller assumption).
 // Check: warm the NTC with your fingers. ntc_resistance_ohm must DECREASE.
 // If it increases, this flag is wrong.
-constexpr bool NTC_AT_TOP = false; // UNCONFIRMED: check with Rayyan
+constexpr bool NTC_AT_TOP = false;
 
 constexpr float MIN_SETPOINT_C = 25.0f;
 constexpr float MAX_SETPOINT_C = 35.0f;
-constexpr float INITIAL_SETPOINT_C = 27.5f;
+constexpr float INITIAL_SETPOINT_C = 35.0f;
 constexpr uint8_t MAX_PWM = 153;     // 153/255 = 0.60
 constexpr float MAX_DUTY = MAX_PWM / 255.0f;
 constexpr uint32_t PWM_HZ = 1000;
 constexpr uint32_t CONTROL_PERIOD_MS = 250;
 constexpr uint8_t AVERAGE_SAMPLES = 16;
+constexpr uint8_t TRIM_SAMPLES = 4;  // drop the 4 lowest and 4 highest of the 16, average the middle 8
+constexpr uint8_t MEDIAN_READINGS = 3; // control uses the median of the last 3 readings (0.75 s)
 constexpr float SENSOR_RAIL_MARGIN_V = 0.02f;
 constexpr float OVER_TEMP_C = 40.0f; // example trip from requirements; still TBC
 constexpr float OVER_TEMP_RESET_C = 39.0f;
@@ -61,11 +63,25 @@ constexpr float OVER_TEMP_RESET_C = 39.0f;
 // ---- PID (output is duty 0..MAX_DUTY) ---------------------------------------
 // Starting values for a small water bath; tune on the real rig (see notes).
 constexpr float KP_PER_C = 0.15f;      // duty per C of error: full 0.60 at 4 C below
-constexpr float KI_PER_C_S = 0.0015f;  // duty per (C * s): removes steady-state error slowly
-constexpr float KD_PER_C_PER_S = 4.0f; // duty per (C/s) of RISING temperature: brakes early
+constexpr float KI_PER_C_S = 0.003f;   // duty per (C * s): trims the feedforward error only
+constexpr float KD_PER_C_PER_S = 6.0f; // duty per (C/s) of RISING temperature: brakes the approach
+// Feedforward: holding power = FF_PER_C * (setpoint - AMBIENT_C).
+// Measured 2026-12-02: ~0.3 duty held 35 C in 150 mL with the room/water at ~21 C,
+// so 0.3 / (35 - 21) ~= 0.022. Re-estimate if the volume or vessel changes:
+// read heater_pwm once the temperature is steady and divide by (setpoint - ambient).
+constexpr float AMBIENT_C = 21.0f;
+constexpr float FF_PER_C = 0.022f;
+constexpr float I_MIN = -0.30f;          // integral may now go negative (FF too high)
+constexpr float I_MAX = 0.30f;
 constexpr float INTEGRAL_BAND_C = 1.0f;  // integrate only within +/-1 C of target
 constexpr float HARD_OFF_ABOVE_C = 0.3f; // force 0 when this far above target
-constexpr uint8_t SLOPE_WINDOW = 20;     // 20 x 250 ms = 5 s window for dT/dt
+constexpr uint8_t SLOPE_WINDOW = 40;     // 40 x 250 ms = 10 s window for dT/dt (was 5 s)
+constexpr float MAX_DT_S = 2.0f;         // cap on the measured step used for the integral
+
+// Standalone bench only: true = set-point from the A2 knob, false = fixed
+// INITIAL_SETPOINT_C. Default false so a floating A2 (no pot fitted) cannot
+// move the target. nano_controller ignores this and calls setLocalPotMode().
+constexpr bool BENCH_USE_POT = false;
 }
 
 namespace Heating {
@@ -108,17 +124,38 @@ float refK = 298.15f;
 bool calibrationApplied = false;
 
 // PID state / diagnostics.
-float pidP = 0.0f, pidI = 0.0f, pidD = 0.0f;
+float pidP = 0.0f, pidI = 0.0f, pidD = 0.0f, pidFF = 0.0f;
 float slopeCPerS = 0.0f;
 float tempHistory[HeatingConfig::SLOPE_WINDOW];
+uint32_t timeHistoryMs[HeatingConfig::SLOPE_WINDOW]; // when each history sample was taken
 uint8_t historyIndex = 0;
 uint8_t historyCount = 0;
+
+// Median-of-3 spike filter on the readings. rawTemperatureC is the latest
+// unfiltered reading, kept for diagnostics.
+float rawTemperatureC = NAN;
+float medianBuf[HeatingConfig::MEDIAN_READINGS];
+uint8_t medianIndex = 0;
+uint8_t medianCount = 0;
+
+float medianFilter(float t) {
+  using namespace HeatingConfig;
+  medianBuf[medianIndex] = t;
+  medianIndex = (medianIndex + 1) % MEDIAN_READINGS;
+  if (medianCount < MEDIAN_READINGS) ++medianCount;
+  if (medianCount < MEDIAN_READINGS) return t; // not enough history yet
+  float a = medianBuf[0], b = medianBuf[1], c = medianBuf[2];
+  if (a > b) { const float s = a; a = b; b = s; }
+  if (b > c) { const float s = b; b = c; c = s; }
+  if (a > b) { const float s = a; a = b; b = s; }
+  return b;
+}
 
 uint32_t lastControlMs = 0;
 bool firstUpdate = true;
 
 void resetPid() {
-  pidP = pidI = pidD = 0.0f;
+  pidP = pidI = pidD = pidFF = 0.0f;
   slopeCPerS = 0.0f;
   historyIndex = 0;
   historyCount = 0;
@@ -143,17 +180,29 @@ void applyCalibration() {
 }
 
 // Use calibrated millivolts for the divider and raw counts to detect ADC clipping.
+// Trimmed mean: sort the samples and drop TRIM_SAMPLES from each end, so a few
+// samples disturbed by heater switching noise do not shift the reading.
 float readAveragedVoltage(uint8_t pin) {
+  using namespace HeatingConfig;
+  static_assert(2 * TRIM_SAMPLES < AVERAGE_SAMPLES, "TRIM_SAMPLES too large");
   uint32_t rawSum = 0;
   bool clipped = false;
-  uint32_t milliVoltsSum = 0;
-  for (uint8_t i = 0; i < HeatingConfig::AVERAGE_SAMPLES; ++i) {
+  uint32_t mv[AVERAGE_SAMPLES];
+  for (uint8_t i = 0; i < AVERAGE_SAMPLES; ++i) {
     const uint16_t raw = analogRead(pin);
     rawSum += raw;
-    if (raw <= 3 || raw >= HeatingConfig::ADC_MAX - 3) clipped = true;
-    milliVoltsSum += analogReadMilliVolts(pin);
+    if (raw <= 3 || raw >= ADC_MAX - 3) clipped = true;
+    mv[i] = analogReadMilliVolts(pin);
   }
-  const float voltage = milliVoltsSum / (1000.0f * HeatingConfig::AVERAGE_SAMPLES);
+  for (uint8_t i = 1; i < AVERAGE_SAMPLES; ++i) { // insertion sort, 16 values
+    const uint32_t v = mv[i];
+    int8_t j = i - 1;
+    while (j >= 0 && mv[j] > v) { mv[j + 1] = mv[j]; --j; }
+    mv[j + 1] = v;
+  }
+  uint32_t milliVoltsSum = 0;
+  for (uint8_t i = TRIM_SAMPLES; i < AVERAGE_SAMPLES - TRIM_SAMPLES; ++i) milliVoltsSum += mv[i];
+  const float voltage = milliVoltsSum / (1000.0f * (AVERAGE_SAMPLES - 2 * TRIM_SAMPLES));
   if (pin == HeatingConfig::NTC_PIN) {
     ntcRaw = rawSum / (float)HeatingConfig::AVERAGE_SAMPLES;
     ntcVoltageV = voltage;
@@ -260,6 +309,9 @@ void begin() {
   analogSetPinAttenuation(HeatingConfig::POT_PIN, ADC_11db);
   applyCalibration();
   temperatureC = NAN;
+  rawTemperatureC = NAN;
+  medianCount = 0;
+  medianIndex = 0;
   potPercent = NAN;
   sensorFault = true;
   overTempActive = false;
@@ -270,18 +322,19 @@ void begin() {
   writeHeater(0);
 }
 
-// Temperature slope over the last SLOPE_WINDOW samples (C/s). Using a 5 s
-// window instead of one 250 ms step keeps ADC noise out of the D term.
-float updateSlope(float t, float dtS) {
+// Temperature slope over the last SLOPE_WINDOW samples (C/s). A 10 s window
+// instead of one step keeps ADC noise out of the D term. Each sample carries
+// its own timestamp, so a delayed loop does not inflate the slope.
+float updateSlope(float t, uint32_t nowMs) {
   using namespace HeatingConfig;
   float slope = 0.0f;
-  if (historyCount == SLOPE_WINDOW) {
-    const float oldest = tempHistory[historyIndex];
-    slope = (t - oldest) / (SLOPE_WINDOW * dtS);
-  } else if (historyCount > 0) {
-    slope = (t - tempHistory[0]) / (historyCount * dtS);
+  if (historyCount > 0) {
+    const uint8_t oldestIdx = (historyCount == SLOPE_WINDOW) ? historyIndex : 0;
+    const float spanS = (uint32_t)(nowMs - timeHistoryMs[oldestIdx]) / 1000.0f;
+    if (spanS > 0.0f) slope = (t - tempHistory[oldestIdx]) / spanS;
   }
   tempHistory[historyIndex] = t;
+  timeHistoryMs[historyIndex] = nowMs;
   historyIndex = (historyIndex + 1) % SLOPE_WINDOW;
   if (historyCount < SLOPE_WINDOW) ++historyCount;
   return slope;
@@ -291,11 +344,21 @@ void updateHeating() {
   using namespace HeatingConfig;
   const uint32_t now = millis();
   if (!firstUpdate && (uint32_t)(now - lastControlMs) < CONTROL_PERIOD_MS) return;
+  // Integrate over the time that actually passed (the loop only guarantees a
+  // MINIMUM interval). Capped so one long stall cannot dump a big step into I.
+  float dtS = firstUpdate ? CONTROL_PERIOD_MS / 1000.0f
+                          : (uint32_t)(now - lastControlMs) / 1000.0f;
+  if (dtS > MAX_DT_S) dtS = MAX_DT_S;
   firstUpdate = false;
   lastControlMs = now;
-  const float dtS = CONTROL_PERIOD_MS / 1000.0f;
 
-  sensorFault = !readThermistorC(temperatureC);
+  sensorFault = !readThermistorC(rawTemperatureC);
+  if (sensorFault) {
+    temperatureC = NAN;
+    medianCount = 0; // start the filter afresh after a fault
+  } else {
+    temperatureC = medianFilter(rawTemperatureC);
+  }
   ++sampleSequence;
   if (localPotMode) {
     setSetpointC(readLocalSetpointC());
@@ -316,13 +379,14 @@ void updateHeating() {
 
   if (manualMode) {
     resetPid();
-    writeHeater((uint8_t)lroundf(constrain(manualDuty, 0.0f, MAX_DUTY) * 255.0f));
+    writeHeater((uint8_t)lroundf(constrain(manualDuty, 0.0f, HeatingConfig::MAX_DUTY) * 255.0f));
     return;
   }
 
   const float error = activeSetpointC - temperatureC; // >0: too cold
-  slopeCPerS = updateSlope(temperatureC, dtS);
+  slopeCPerS = updateSlope(temperatureC, now);
 
+  pidFF = constrain(FF_PER_C * (activeSetpointC - AMBIENT_C), 0.0f, MAX_DUTY);
   pidP = KP_PER_C * error;
   // Derivative on measurement: a rising temperature reduces power before the
   // target is reached, which is what stops the overshoot caused by stored heat.
@@ -330,15 +394,15 @@ void updateHeating() {
 
   // Conditional integration (anti-windup): only near the target, and not while
   // the output is already saturated in the same direction.
-  const float unclamped = pidP + pidI + pidD;
+  const float unclamped = pidFF + pidP + pidI + pidD;
   const bool saturatedHigh = unclamped >= MAX_DUTY && error > 0.0f;
   const bool saturatedLow = unclamped <= 0.0f && error < 0.0f;
   if (fabsf(error) <= INTEGRAL_BAND_C && !saturatedHigh && !saturatedLow) {
     pidI += KI_PER_C_S * error * dtS;
   }
-  pidI = constrain(pidI, 0.0f, MAX_DUTY);
+  pidI = constrain(pidI, I_MIN, I_MAX);
 
-  float duty = pidP + pidI + pidD;
+  float duty = pidFF + pidP + pidI + pidD;
   if (temperatureC >= activeSetpointC + HARD_OFF_ABOVE_C) duty = 0.0f;
   duty = constrain(duty, 0.0f, MAX_DUTY);
   writeHeater((uint8_t)lroundf(duty * 255.0f));
