@@ -59,7 +59,7 @@ const char* DEVICE_ID = "bio1";  // matches MQTT_DEVICE_ID on the server
 // ---------------------------------------------------------------- pin map
 // Board labels (D2, A1, ...) work with either pin-numbering setting.
 // A0 thermistor and D3 heater are owned by heating.h; A1 probe and the D4/D5
-// pumps by ph.h. A2 (potentiometer) is not fitted yet, so it is not read.
+// pumps by ph.h. A2 (potentiometer) is read here; see the potentiometer section.
 const uint8_t PIN_HALL = D2;         // Hall sensor, 3.3 V max at the pin
 const uint8_t PIN_STIRRER = D6;      // stirring motor MOSFET gate
 
@@ -77,7 +77,22 @@ const float RPM_MIN = 500.0f, RPM_MAX = 1500.0f;
 float setpointRpm = 1000.0f;
 const float DEFAULT_TEMP_C = 30.0f;
 String mode = "auto";         // "auto" | "manual"
-String spSource = "default";  // "default" | "dashboard"
+String spSource = "default";  // "default" | "dashboard" | "potentiometer"
+
+// Potentiometer on A2 (wiper; ends on 3V3 and GND) sets the TEMPERATURE set
+// point, 25-35 C. Rule: the last one moved wins. Turning the knob by
+// POT_TAKEOVER_C takes over the temperature set point; the next dashboard
+// command with a temperature takes it back. With no network no dashboard
+// command can arrive, so the knob stays in charge while offline.
+const bool POT_FITTED = true;        // false: A2 ignored (e.g. pot unplugged)
+const float POT_TAKEOVER_C = 0.5f;   // knob movement that takes over
+const float POT_STEP_C = 0.1f;       // set point resolution while the knob is in charge
+const unsigned long POT_MS = 200;    // read the knob every 200 ms
+bool potInCharge = false;
+float potRefC = NAN;                 // knob position when control last changed hands
+float potLastAppliedC = NAN;
+unsigned long lastPotMs = 0;
+float readPotC();                    // defined in the potentiometer section
 
 // ================================================================ stirring
 // From firmware/stirring/stirring_pi (Lily, Yiwen).
@@ -352,12 +367,16 @@ void applyCommand(const JsonDocument& cmd) {
       if (v == "auto" || v == "manual") m = v; else ok = false;
     }
     if (ok) {
+      if (!p["temperature_C"].isNull() && potInCharge) {
+        potInCharge = false;  // dashboard takes the temperature back
+        if (POT_FITTED) potRefC = readPotC();  // knob must move again to retake it
+      }
       Heating::setSetpointC(t);
       Ph::setSetpointPh(ph);  // already range-checked above
       if (r != setpointRpm || stallAlarm) resetStall();  // a new RPM set point clears a stall
       setpointRpm = r;
       enterMode(m);
-      spSource = "dashboard";
+      spSource = potInCharge ? "potentiometer" : "dashboard";
     }
     sendSetpointAck(id, ok);
     Serial.printf("# cmd setpoints %.1f C / pH %.2f / %.0f RPM / %s (ok=%d)\n",
@@ -406,6 +425,34 @@ void readUsb() {
   }
 }
 
+// ================================================================ potentiometer
+float readPotC() {
+  // Heating's reader: 16-sample average of A2, mapped onto 25-35 C.
+  float c = Heating::readLocalSetpointC();
+  return roundf(c / POT_STEP_C) * POT_STEP_C;
+}
+
+void updatePot() {
+  if (!POT_FITTED) return;
+  unsigned long now = millis();
+  if (now - lastPotMs < POT_MS) return;
+  lastPotMs = now;
+  float c = readPotC();
+  if (!isfinite(potRefC)) {  // first reading after boot: note it, don't take over
+    potRefC = c;
+    return;
+  }
+  if (!potInCharge && fabsf(c - potRefC) >= POT_TAKEOVER_C) {  // knob turned: it takes over
+    potInCharge = true;
+    spSource = "potentiometer";
+    potLastAppliedC = NAN;
+    Serial.printf("# potentiometer takes over the temperature set point (%.1f C)\n", c);
+  }
+  if (potInCharge && (!isfinite(potLastAppliedC) || fabsf(c - potLastAppliedC) >= POT_STEP_C - 0.001f)) {
+    if (Heating::setSetpointC(c)) potLastAppliedC = c;
+  }
+}
+
 void printStatus() {
   const char* doseNames[] = {"idle", "acid", "base", "mix"};
   Serial.printf("T %.2f C (sp %.1f, heater %.2f%s%s) | pH %.2f (sp %.2f, %s%s) | RPM %.0f (sp %.0f, pwm %d%s) | %s\n",
@@ -414,6 +461,7 @@ void printStatus() {
                 Ph::phAverage(), Ph::activeSetpointPh, doseNames[Ph::doseState],
                 Ph::probeOk ? (Ph::doseLimitReached ? ", DOSE LIMIT" : "") : ", PROBE FAULT",
                 measuredRpm, setpointRpm, motorPwm, stallAlarm ? ", STALL" : "", mode.c_str());
+  if (POT_FITTED) Serial.printf("  knob %.1f C (%s)\n", potRefC, potInCharge ? "in charge" : "standby");
 }
 
 // ================================================================ setup/loop
@@ -454,6 +502,7 @@ void loop() {
   if (now - lastSample >= SAMPLE_MS) {
     lastSample = now;
     accumulate();
+    updatePot();
   }
   if (now - windowStart >= WINDOW_MS) {
     sendTelemetry(now);

@@ -217,7 +217,7 @@ on the server, `DEVICE_ID` in the firmware).
 ```
 
 - On the Nano, `window.start` / `window.end` are milliseconds since boot and there is no `ts`; the DevKitC adds both.
-- `sp_source` is `default` (boot values), `dashboard` or `potentiometer`.
+- `sp_source` is `default` (boot values), `dashboard` or `potentiometer`. The potentiometer on A2 sets the **temperature** set point (25–35 °C). The last one moved wins: turning the knob by 0.5 °C takes over, and the next dashboard command with a temperature takes it back. With no network, no command can arrive, so the knob stays in charge.
 - `alarms` is empty when all is well. The Nano can send `temp_sensor_fault`, `over_temp` (40 °C trip), `heater_pwm_fault`, `stall`, `ph_probe_fault` and `ph_dose_limit` (a pump reached its total-ml cap, so auto dosing stopped).
 - If no valid temperature sample arrived in a window, `temperature_C` mean / min / max are `null`.
 
