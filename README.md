@@ -287,7 +287,6 @@ no sample is lost.
 | 🟥 Acid pump | `D4` | 6 V peristaltic pump |
 | 🟦 Alkali pump | `D5` | 6 V peristaltic pump |
 | ⚙️ Stirrer | `D6` | motor driver PWM |
-| 📺 T-Display UART | `D7` / `D8` | LilyGO offline monitor |
 
 ### UART link: Nano ↔ DevKitC
 
@@ -303,6 +302,31 @@ Crossed, **115200 baud**, line-delimited JSON, common ground.
 > Our DevKitC is an ESP32-WROVER, where GPIO16/17 belong to the PSRAM, so the
 > bridge uses GPIO4/25. Both sides must pass the pins to `begin()` explicitly:
 > the esp32 3.x core's defaults are not the pins we wired.
+
+### 📺 LilyGO T-Display (offline monitor)
+
+The TTGO T-Display shows the live readings with no laptop, Wi-Fi or server. It
+only **listens** on the UART link above (it never transmits), so it cannot
+disturb the Nano or the bridge. It needs no Nano pin of its own.
+
+| T-Display | Connects to | Line | Needed |
+| --- | --- | --- | --- |
+| `GND` | Nano `GND` | common ground | yes |
+| `GPIO27` | Nano TX1 `D1` (same wire as DevKitC `GPIO4`) | telemetry | yes |
+| `GPIO21` | DevKitC TX2 `GPIO25` (same wire as Nano `D0`) | commands | optional |
+
+**What it shows** (landscape, 240 × 135):
+
+| Area | Content |
+| --- | --- |
+| Header | `LIVE` (green) while telemetry arrives; `NO DATA` (red) after 5 s of silence |
+| Three columns | **TEMP** (°C, 1 dp), **pH** (2 dp), **RPM**: the window mean, with `SP …` (set point) underneath |
+| No value | `--`, e.g. before the first telemetry, or when `temperature_C` is `null` (thermistor fault) |
+| Four pills | `HEATER`, `ACID`, `ALKALI`, `STIRRER`: lit when that actuator's duty in the last 1 s window was above 0 |
+
+Set points come from the telemetry; the optional commands tap updates them as
+soon as the dashboard sends a change. Build with `esp32 by Espressif` 3.x,
+**TFT_eSPI** (TTGO T-Display pinout, see the sketch header) and **ArduinoJson 7**.
 
 ### Bridge settings
 

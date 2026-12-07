@@ -10,7 +10,9 @@
  * Wiring — passive tap (keep the existing Nano <-> DevKitC link untouched):
  *   T-Display GND   ->  Nano GND
  *   T-Display GPIO27 -> Nano TX (D1)                    [telemetry, required]
- *   T-Display GPIO21 -> DevKitC TX2 (GPIO17)            [commands, optional — shows setpoints]
+ *   T-Display GPIO21 -> DevKitC TX2 (GPIO25)            [commands, optional — shows setpoints]
+ *   (Our DevKitC is a WROVER: GPIO16/17 belong to its PSRAM, so the bridge's
+ *   UART2 is RX=GPIO4, TX=GPIO25. See firmware/devkit_bridge.)
  *
  * It only LISTENS on these lines; it never transmits, so it cannot interfere
  * with the controller/bridge.
@@ -103,10 +105,12 @@ void parseTelemetry(const String& s) {
   // Actuators: new shape uses 0..1 duty averages.
   if (doc["actuators_avg"].is<JsonObject>()) {
     JsonObject act = doc["actuators_avg"];
-    heater  = act["heater_pwm"] | false;
-    acid    = act["acid_pwm"]   | false;
-    alkali  = act["base_pwm"]   | false;
-    stirrer = act["motor_pwm"]  | false;
+    // "| false" would return false for any float (it only accepts a JSON bool),
+    // so read the duty as a number: ON if it ran at all in the 1 s window.
+    heater  = act["heater_pwm"].as<float>() > 0.0f;
+    acid    = act["acid_pwm"].as<float>()   > 0.0f;
+    alkali  = act["base_pwm"].as<float>()   > 0.0f;
+    stirrer = act["motor_pwm"].as<float>()  > 0.0f;
   } else {
     heater  = doc["heater"] | false;
     acid    = doc["pump_acid"] | false;
