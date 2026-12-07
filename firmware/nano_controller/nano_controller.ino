@@ -94,6 +94,7 @@ float potLastAppliedC = NAN;
 unsigned long lastPotMs = 0;
 float readPotC();                    // defined in the potentiometer section
 float lastDashTempC = NAN;           // last temperature the dashboard sent
+float potNowC = NAN;                 // live knob reading (for the status line)
 
 // ================================================================ stirring
 // From firmware/stirring/stirring_pi (Lily, Yiwen).
@@ -445,6 +446,7 @@ void updatePot() {
   if (now - lastPotMs < POT_MS) return;
   lastPotMs = now;
   float c = readPotC();
+  potNowC = c;
   if (!isfinite(potRefC)) {  // first reading after boot: note it, don't take over
     potRefC = c;
     return;
@@ -468,7 +470,7 @@ void printStatus() {
                 Ph::phAverage(), Ph::activeSetpointPh, doseNames[Ph::doseState],
                 Ph::probeOk ? (Ph::doseLimitReached ? ", DOSE LIMIT" : "") : ", PROBE FAULT",
                 measuredRpm, setpointRpm, motorPwm, stallAlarm ? ", STALL" : "", mode.c_str());
-  if (POT_FITTED) Serial.printf("  knob %.1f C (%s)\n", potRefC, potInCharge ? "in charge" : "standby");
+  if (POT_FITTED) Serial.printf("  knob %.1f C (%s)\n", potNowC, potInCharge ? "in charge" : "standby");
 }
 
 // ================================================================ setup/loop
