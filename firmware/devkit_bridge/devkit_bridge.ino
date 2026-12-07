@@ -4,8 +4,9 @@
  * Bridges the Nano controller to the outside world over WiFi using MQTT.
  *
  * UART side (to the Nano controller, crossed):
- *   DevKit RX2 (GPIO16) <- Nano TX (D1)
- *   DevKit TX2 (GPIO17) -> Nano RX (D0)
+ *   DevKit RX2 (GPIO4)  <- Nano TX (D1)
+ *   DevKit TX2 (GPIO25) -> Nano RX (D0)
+ *   Not GPIO16/17: on the WROVER module they are wired to the PSRAM.
  *   GND                  <-> GND
  *
  * MQTT side:
@@ -217,8 +218,8 @@ void readNano() {
 // ---------------------------------------------------------------- setup/loop
 void setup() {
   Serial.begin(115200);     // USB debug
-  // Pins must be explicit: esp32 core 3.x defaults UART2 to GPIO4/GPIO25 on the ESP32.
-  Serial2.begin(UART_BAUD, SERIAL_8N1, 16, 17); // UART to Nano (RX2=GPIO16, TX2=GPIO17)
+  // GPIO16/17 are taken by the WROVER's PSRAM, so UART2 uses GPIO4 (RX) / GPIO25 (TX).
+  Serial2.begin(UART_BAUD, SERIAL_8N1, 4, 25); // UART to Nano (RX2=GPIO4, TX2=GPIO25)
 
   cmdTopic = String(TOPIC) + "/" + DEVICE_ID + "/commands";
   telTopic = String(TOPIC) + "/" + DEVICE_ID + "/telemetry";
