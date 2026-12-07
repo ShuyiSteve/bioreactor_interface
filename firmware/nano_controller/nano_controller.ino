@@ -11,8 +11,10 @@
  *            (MAX_PWM 153), over-temperature trip at 40 C, sensor-fault cut-out.
  *   Stirring (from firmware/stirring/stirring_pi, Lily/Yiwen): Hall sensor at
  *            70 pulses/rev, PI on RPM every 10 ms, PWM ramp limit, stall alarm.
- *   pH       (Matt's dosing logic from the plan doc): dose / mix state machine,
- *            +-0.1 pH dead band, ramped pump PWM, doses per minute capped,
+ *   pH       (ph.h, Matt's module from the plan doc, 7 Dec): trimmed-mean
+ *            probe reads, dose / mix state machine, +-0.1 pH dead band,
+ *            dose size in ml from the pump tests, ramped pump PWM, doses per
+ *            minute capped, total-ml cap per pump,
  *            probe sanity check. Two-segment calibration from 18 Nov.
  *
  * Telemetry (every 1 s) and commands follow the agreed JSON in README.md:
@@ -48,18 +50,17 @@
 
 #define HEATING_INTEGRATED
 #include "heating.h"  // Heating:: (A0 thermistor, D3 heater)
+#define PH_INTEGRATED
+#include "ph.h"       // Ph:: (A1 probe, D4 acid pump, D5 alkali pump)
 
 // ---------------------------------------------------------------- identity
 const char* DEVICE_ID = "bio1";  // matches MQTT_DEVICE_ID on the server
 
 // ---------------------------------------------------------------- pin map
 // Board labels (D2, A1, ...) work with either pin-numbering setting.
-// A0 thermistor and D3 heater are owned by heating.h. A2 (potentiometer) is
-// not fitted yet, so it is not read.
-const uint8_t PIN_PH_ADC = A1;       // pH probe board signal (max 2.6 V)
+// A0 thermistor and D3 heater are owned by heating.h; A1 probe and the D4/D5
+// pumps by ph.h. A2 (potentiometer) is not fitted yet, so it is not read.
 const uint8_t PIN_HALL = D2;         // Hall sensor, 3.3 V max at the pin
-const uint8_t PIN_PUMP_ACID = D4;    // acid pump MOSFET gate
-const uint8_t PIN_PUMP_ALKALI = D5;  // alkali pump MOSFET gate
 const uint8_t PIN_STIRRER = D6;      // stirring motor MOSFET gate
 
 // ---------------------------------------------------------------- timing
@@ -73,16 +74,10 @@ const float TEMP_MIN = 25.0f, TEMP_MAX = 35.0f;
 const float PH_MIN = 3.0f, PH_MAX = 7.0f;
 const float RPM_MIN = 500.0f, RPM_MAX = 1500.0f;
 
-float setpointPh = 5.0f;
 float setpointRpm = 1000.0f;
 const float DEFAULT_TEMP_C = 30.0f;
 String mode = "auto";         // "auto" | "manual"
 String spSource = "default";  // "default" | "dashboard"
-
-// pH dosing state (declared here, before any function, so the Arduino IDE's
-// generated prototypes can see the type).
-enum DoseState { DOSE_IDLE, DOSE_ACID, DOSE_BASE, DOSE_MIX };
-DoseState doseState = DOSE_IDLE;
 
 // ================================================================ stirring
 // From firmware/stirring/stirring_pi (Lily, Yiwen).
@@ -188,131 +183,9 @@ void updateStirring() {
   ledcWrite(PIN_STIRRER, motorPwm);
 }
 
-// ================================================================ pH
-// Calibration from the 18 Nov buffer test (pH 4 = 1.26 V, pH 7 = 1.86 V,
-// pH 10 = 2.60 V). The response bends at pH 7, so two straight segments.
-const float PH7_VOLTS = 1.86f;
-const float PH_LOW_SLOPE = 5.000f, PH_LOW_OFFSET = -2.300f;    // V <= 1.86
-const float PH_HIGH_SLOPE = 4.054f, PH_HIGH_OFFSET = -0.541f;  // V > 1.86
-const float PROBE_MV_MIN = 500.0f;   // below: probe unplugged (pH 3 = 1060 mV)
-const float PROBE_MV_MAX = 3000.0f;  // above: something is wrong (pH 10 = 2600 mV)
-
-// Dosing (Matt). PLACEHOLDERS until the pump tests are in the pH tab:
-//   DOSE_MS and PUMP_DUTY from the Pump tests table (mL/s at each duty),
-//   MIX_MS from the probe settling time after a dose.
-const float PH_DEADBAND = 0.1f;
-const unsigned long DOSE_MS = 1000;
-const unsigned long MIX_MS = 15000;
-const int MAX_DOSES_PER_MIN = 4;
-const int PUMP_DUTY = 128;       // 0..255 in auto (50%)
-const int PUMP_RAMP_STEP = 5;    // counts per 10 ms: 0 to 128 in ~0.26 s
-const int PUMP_PWM_FREQ = 1000;  // same as the pump test
-const int PUMP_PWM_BITS = 8;
-const int PH_AVG_N = 10;         // dosing decisions use the mean of the last 1 s
-
-unsigned long doseStateStart = 0;
-unsigned long doseTimes[MAX_DOSES_PER_MIN];
-int doseCount = 0, doseHead = 0;
-
-float phBuf[PH_AVG_N];
-int phBufN = 0, phBufI = 0;
-float phLatest = NAN;
-bool probeOk = false;
-
-int acidTarget = 0, baseTarget = 0;    // requested 0..255
-int acidPwm = 0, basePwm = 0;          // applied after the ramp
-int manualAcid = 0, manualBase = 0;    // requested in manual mode
-
-float voltsToPh(float v) {
-  return (v <= PH7_VOLTS) ? PH_LOW_SLOPE * v + PH_LOW_OFFSET : PH_HIGH_SLOPE * v + PH_HIGH_OFFSET;
-}
-
-void samplePh() {
-  float mv = analogReadMilliVolts(PIN_PH_ADC);
-  probeOk = (mv >= PROBE_MV_MIN && mv <= PROBE_MV_MAX);
-  phLatest = voltsToPh(mv / 1000.0f);
-  if (!probeOk) {
-    phBufN = phBufI = 0;
-    return;
-  }
-  phBuf[phBufI] = phLatest;
-  phBufI = (phBufI + 1) % PH_AVG_N;
-  if (phBufN < PH_AVG_N) phBufN++;
-}
-
-float phAverage() {
-  if (phBufN == 0) return NAN;
-  float s = 0;
-  for (int i = 0; i < phBufN; i++) s += phBuf[i];
-  return s / phBufN;
-}
-
-bool dosingAllowed(unsigned long now) {
-  if (doseCount < MAX_DOSES_PER_MIN) return true;
-  return (now - doseTimes[doseHead]) >= 60000UL;  // oldest dose over 60 s ago
-}
-
-void recordDose(unsigned long now) {
-  doseTimes[doseHead] = now;
-  doseHead = (doseHead + 1) % MAX_DOSES_PER_MIN;
-  if (doseCount < MAX_DOSES_PER_MIN) doseCount++;
-}
-
-void setDoseState(DoseState s) {
-  doseState = s;
-  doseStateStart = millis();
-}
-
-void updateDosing() {
-  unsigned long now = millis();
-  if (mode != "auto") {
-    doseState = DOSE_IDLE;
-    acidTarget = manualAcid;
-    baseTarget = manualBase;
-    return;
-  }
-  switch (doseState) {
-    case DOSE_IDLE: {
-      float ph = phAverage();
-      if (probeOk && phBufN == PH_AVG_N && dosingAllowed(now)) {
-        if (ph > setpointPh + PH_DEADBAND) {         // too alkaline: add acid
-          recordDose(now);
-          setDoseState(DOSE_ACID);
-        } else if (ph < setpointPh - PH_DEADBAND) {  // too acidic: add alkali
-          recordDose(now);
-          setDoseState(DOSE_BASE);
-        }
-      }
-      break;
-    }
-    case DOSE_ACID:
-    case DOSE_BASE:
-      if (now - doseStateStart >= DOSE_MS) setDoseState(DOSE_MIX);
-      break;
-    case DOSE_MIX:
-      if (now - doseStateStart >= MIX_MS) setDoseState(DOSE_IDLE);
-      break;
-  }
-  acidTarget = (doseState == DOSE_ACID) ? PUMP_DUTY : 0;
-  baseTarget = (doseState == DOSE_BASE) ? PUMP_DUTY : 0;
-}
-
-// Called every 10 ms with the stirring loop: ramps each pump towards its
-// target (gears strip on a sudden start). Never runs both pumps at once in auto.
-unsigned long nextPumpUs = 0;
-void updatePumps() {
-  unsigned long now = micros();
-  if ((long)(now - nextPumpUs) < 0) return;
-  nextPumpUs = now + STIR_SAMPLE_US;
-  acidPwm = (acidTarget > acidPwm) ? min(acidPwm + PUMP_RAMP_STEP, acidTarget) : acidTarget;
-  basePwm = (baseTarget > basePwm) ? min(basePwm + PUMP_RAMP_STEP, baseTarget) : baseTarget;
-  ledcWrite(PIN_PUMP_ACID, acidPwm);
-  ledcWrite(PIN_PUMP_ALKALI, basePwm);
-}
-
 // ================================================================ telemetry
 unsigned long windowStart = 0;
-int sampleCount = 0, tempCount = 0;
+int sampleCount = 0, tempCount = 0, phCount = 0;
 float tempSum = 0, tempMin = 1e9f, tempMax = -1e9f;
 float phSum = 0, phMin = 1e9f, phMax = -1e9f;
 float rpmSum = 0, rpmMin = 1e9f, rpmMax = -1e9f;
@@ -322,7 +195,7 @@ unsigned long lastSample = 0;
 
 void resetWindow(unsigned long startMs) {
   windowStart = startMs;
-  sampleCount = tempCount = 0;
+  sampleCount = tempCount = phCount = 0;
   tempSum = phSum = rpmSum = 0.0f;
   tempMin = phMin = rpmMin = 1e9f;
   tempMax = phMax = rpmMax = -1e9f;
@@ -337,16 +210,24 @@ void accumulate() {
     tempMax = max(tempMax, t);
     tempCount++;
   }
-  phSum += phLatest;
-  phMin = min(phMin, phLatest);
-  phMax = max(phMax, phLatest);
+  // Count each new pH reading once (ph.h samples on its own 100 ms timer).
+  static uint32_t lastPhSeq = 0;
+  bool newPh = (Ph::sampleSequence != lastPhSeq);
+  lastPhSeq = Ph::sampleSequence;
+  float ph = Ph::phLatest;
+  if (newPh && Ph::probeOk && isfinite(ph)) {  // probe fault: pH is null, not junk
+    phSum += ph;
+    phMin = min(phMin, ph);
+    phMax = max(phMax, ph);
+    phCount++;
+  }
   rpmSum += measuredRpm;
   rpmMin = min(rpmMin, measuredRpm);
   rpmMax = max(rpmMax, measuredRpm);
   heaterSum += Heating::heater_pwm;
   motorSum += motorPwm / (float)STIR_PWM_MAX;
-  acidSum += acidPwm / 255.0f;
-  baseSum += basePwm / 255.0f;
+  acidSum += Ph::acidPwm / 255.0f;
+  baseSum += Ph::basePwm / 255.0f;
   sampleCount++;
 }
 
@@ -355,7 +236,8 @@ void addAlarms(JsonArray a) {
   if (Heating::overTempActive) a.add("over_temp");
   if (Heating::pwmInitFault) a.add("heater_pwm_fault");
   if (stallAlarm) a.add("stall");
-  if (!probeOk) a.add("ph_probe_fault");
+  if (!Ph::probeOk) a.add("ph_probe_fault");
+  if (Ph::doseLimitReached) a.add("ph_dose_limit");
 }
 
 void setStat(JsonObject o, float sum, float mn, float mx, int n) {
@@ -383,7 +265,7 @@ void sendTelemetry(unsigned long endMs) {
   win["samples"] = sampleCount;
 
   setStat(doc["temperature_C"].to<JsonObject>(), tempSum, tempMin, tempMax, tempCount);
-  setStat(doc["pH"].to<JsonObject>(), phSum, phMin, phMax, sampleCount);
+  setStat(doc["pH"].to<JsonObject>(), phSum, phMin, phMax, phCount);
   setStat(doc["rpm"].to<JsonObject>(), rpmSum, rpmMin, rpmMax, sampleCount);
 
   JsonObject act = doc["actuators_avg"].to<JsonObject>();
@@ -394,7 +276,7 @@ void sendTelemetry(unsigned long endMs) {
 
   JsonObject sp = doc["setpoints"].to<JsonObject>();
   sp["temperature_C"] = Heating::activeSetpointC;
-  sp["pH"] = setpointPh;
+  sp["pH"] = Ph::activeSetpointPh;
   sp["rpm"] = setpointRpm;
 
   doc["mode"] = mode;
@@ -412,7 +294,7 @@ void sendSetpointAck(const char* id, bool ok) {
   doc["ok"] = ok;
   JsonObject ap = doc["applied"].to<JsonObject>();
   ap["temperature_C"] = Heating::activeSetpointC;
-  ap["pH"] = setpointPh;
+  ap["pH"] = Ph::activeSetpointPh;
   ap["rpm"] = setpointRpm;
   serializeJson(doc, Serial1);
   Serial1.print('\n');
@@ -425,8 +307,8 @@ void sendControlAck(const char* id, bool ok) {
   JsonObject ap = doc["applied"].to<JsonObject>();
   ap["heater_pwm"] = Heating::manualDuty;
   ap["motor_pwm"] = manualMotorTarget / (float)STIR_PWM_MAX;
-  ap["acid_pwm"] = manualAcid / 255.0f;
-  ap["base_pwm"] = manualBase / 255.0f;
+  ap["acid_pwm"] = Ph::manualAcid / 255.0f;
+  ap["base_pwm"] = Ph::manualBase / 255.0f;
   serializeJson(doc, Serial1);
   Serial1.print('\n');
 }
@@ -439,8 +321,7 @@ void enterMode(const String& m) {
   // Every actuator starts from off when the mode changes.
   Heating::manualDuty = 0.0f;
   manualMotorTarget = 0;
-  manualAcid = manualBase = 0;
-  doseState = DOSE_IDLE;
+  Ph::setManual(manual);  // pumps off, dosing back to idle
   stirIntegral = 0.0f;
 }
 
@@ -452,7 +333,7 @@ void applyCommand(const JsonDocument& cmd) {
   if (type == "setpoints") {
     // Check everything first; apply all or nothing (README).
     bool ok = true;
-    float t = Heating::activeSetpointC, ph = setpointPh, r = setpointRpm;
+    float t = Heating::activeSetpointC, ph = Ph::activeSetpointPh, r = setpointRpm;
     String m = mode;
     if (!p["temperature_C"].isNull()) {
       float v = p["temperature_C"].as<float>();
@@ -472,7 +353,7 @@ void applyCommand(const JsonDocument& cmd) {
     }
     if (ok) {
       Heating::setSetpointC(t);
-      setpointPh = ph;
+      Ph::setSetpointPh(ph);  // already range-checked above
       if (r != setpointRpm || stallAlarm) resetStall();  // a new RPM set point clears a stall
       setpointRpm = r;
       enterMode(m);
@@ -480,15 +361,19 @@ void applyCommand(const JsonDocument& cmd) {
     }
     sendSetpointAck(id, ok);
     Serial.printf("# cmd setpoints %.1f C / pH %.2f / %.0f RPM / %s (ok=%d)\n",
-                  Heating::activeSetpointC, setpointPh, setpointRpm, mode.c_str(), ok);
+                  Heating::activeSetpointC, Ph::activeSetpointPh, setpointRpm, mode.c_str(), ok);
   } else if (type == "control") {
     // Direct actuator control is only accepted in manual mode.
     bool ok = (mode == "manual");
     if (ok) {
       if (p["heater_pwm"].is<float>()) Heating::manualDuty = constrain(p["heater_pwm"].as<float>(), 0.0f, HeatingConfig::MAX_DUTY);
       if (p["motor_pwm"].is<float>()) manualMotorTarget = (int)(constrain(p["motor_pwm"].as<float>(), 0.0f, 1.0f) * STIR_PWM_MAX);
-      if (p["acid_pwm"].is<float>()) manualAcid = (int)(constrain(p["acid_pwm"].as<float>(), 0.0f, 1.0f) * 255);
-      if (p["base_pwm"].is<float>()) manualBase = (int)(constrain(p["base_pwm"].as<float>(), 0.0f, 1.0f) * 255);
+      // ph.h refuses both pumps at once in manual mode.
+      if (p["acid_pwm"].is<float>() || p["base_pwm"].is<float>()) {
+        float acid = p["acid_pwm"].is<float>() ? p["acid_pwm"].as<float>() : Ph::manualAcid / 255.0f;
+        float base = p["base_pwm"].is<float>() ? p["base_pwm"].as<float>() : Ph::manualBase / 255.0f;
+        Ph::setManualDuty(acid, base);
+      }
     }
     sendControlAck(id, ok);
     Serial.printf("# cmd control (ok=%d)\n", ok);
@@ -526,7 +411,8 @@ void printStatus() {
   Serial.printf("T %.2f C (sp %.1f, heater %.2f%s%s) | pH %.2f (sp %.2f, %s%s) | RPM %.0f (sp %.0f, pwm %d%s) | %s\n",
                 Heating::temperatureC, Heating::activeSetpointC, Heating::heater_pwm,
                 Heating::sensorFault ? ", SENSOR FAULT" : "", Heating::overTempActive ? ", OVER TEMP" : "",
-                phAverage(), setpointPh, doseNames[doseState], probeOk ? "" : ", PROBE FAULT",
+                Ph::phAverage(), Ph::activeSetpointPh, doseNames[Ph::doseState],
+                Ph::probeOk ? (Ph::doseLimitReached ? ", DOSE LIMIT" : "") : ", PROBE FAULT",
                 measuredRpm, setpointRpm, motorPwm, stallAlarm ? ", STALL" : "", mode.c_str());
 }
 
@@ -543,19 +429,14 @@ void setup() {
 
   ledcAttach(PIN_STIRRER, STIR_PWM_FREQ, STIR_PWM_BITS);
   ledcWrite(PIN_STIRRER, 0);
-  ledcAttach(PIN_PUMP_ACID, PUMP_PWM_FREQ, PUMP_PWM_BITS);
-  ledcAttach(PIN_PUMP_ALKALI, PUMP_PWM_FREQ, PUMP_PWM_BITS);
-  ledcWrite(PIN_PUMP_ACID, 0);
-  ledcWrite(PIN_PUMP_ALKALI, 0);
+  Ph::begin();  // A1 probe + D4/D5 pump PWM (1 kHz), pumps off
 
-  analogSetPinAttenuation(PIN_PH_ADC, ADC_11db);
   pinMode(PIN_HALL, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIN_HALL), hallISR, RISING);
 
   unsigned long us = micros();
   prevStirUs = us;
   nextStirUs = us + STIR_SAMPLE_US;
-  nextPumpUs = us;
   stallRefUs = us;
   resetWindow(millis());
   Serial.println("Nano ESP32 bioreactor controller booted.");
@@ -567,13 +448,11 @@ void loop() {
 
   Heating::updateHeating();  // runs every 250 ms on its own timer
   updateStirring();          // every 10 ms
-  updatePumps();             // every 10 ms
+  Ph::update();              // samples at 10 Hz, doses, pumps every 10 ms
 
   unsigned long now = millis();
   if (now - lastSample >= SAMPLE_MS) {
     lastSample = now;
-    samplePh();
-    updateDosing();
     accumulate();
   }
   if (now - windowStart >= WINDOW_MS) {

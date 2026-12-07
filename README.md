@@ -218,7 +218,7 @@ on the server, `DEVICE_ID` in the firmware).
 
 - On the Nano, `window.start` / `window.end` are milliseconds since boot and there is no `ts`; the DevKitC adds both.
 - `sp_source` is `default` (boot values), `dashboard` or `potentiometer`.
-- `alarms` is empty when all is well. The Nano can send `temp_sensor_fault`, `over_temp` (40 °C trip), `heater_pwm_fault`, `stall` and `ph_probe_fault`.
+- `alarms` is empty when all is well. The Nano can send `temp_sensor_fault`, `over_temp` (40 °C trip), `heater_pwm_fault`, `stall`, `ph_probe_fault` and `ph_dose_limit` (a pump reached its total-ml cap, so auto dosing stopped).
 - If no valid temperature sample arrived in a window, `temperature_C` mean / min / max are `null`.
 
 </details>
