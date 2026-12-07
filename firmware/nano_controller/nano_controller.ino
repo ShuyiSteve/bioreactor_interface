@@ -93,6 +93,7 @@ float potRefC = NAN;                 // knob position when control last changed 
 float potLastAppliedC = NAN;
 unsigned long lastPotMs = 0;
 float readPotC();                    // defined in the potentiometer section
+float lastDashTempC = NAN;           // last temperature the dashboard sent
 
 // ================================================================ stirring
 // From firmware/stirring/stirring_pi (Lily, Yiwen).
@@ -367,11 +368,17 @@ void applyCommand(const JsonDocument& cmd) {
       if (v == "auto" || v == "manual") m = v; else ok = false;
     }
     if (ok) {
-      if (!p["temperature_C"].isNull() && potInCharge) {
-        potInCharge = false;  // dashboard takes the temperature back
-        if (POT_FITTED) potRefC = readPotC();  // knob must move again to retake it
+      // The server always resends all set points, so while the knob is in
+      // charge a temperature only reclaims control if the dashboard CHANGED it
+      // (otherwise a pH or RPM change would drag the temperature back).
+      bool tempGiven = !p["temperature_C"].isNull();
+      bool tempChanged = tempGiven && (!isfinite(lastDashTempC) || fabsf(t - lastDashTempC) > 0.05f);
+      if (tempGiven) lastDashTempC = t;
+      if (tempGiven && (!potInCharge || tempChanged)) {
+        potInCharge = false;  // dashboard owns the temperature
+        Heating::setSetpointC(t);
+        if (POT_FITTED) potRefC = readPotC();  // knob must move 0.5 C from HERE to take over
       }
-      Heating::setSetpointC(t);
       Ph::setSetpointPh(ph);  // already range-checked above
       if (r != setpointRpm || stallAlarm) resetStall();  // a new RPM set point clears a stall
       setpointRpm = r;

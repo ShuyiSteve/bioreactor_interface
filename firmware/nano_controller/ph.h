@@ -1,7 +1,13 @@
 // ph.h: pH module (Matt), copied from the plan doc's Code checklist tab
 // ("Final pH control code to be merged", 7 Dec) for the merged nano_controller.
-// Changes for integration: none to the logic. Two '*' signs in voltsToPh() that
-// the doc's formatting had removed are restored.
+// Changes for integration: two '*' signs in voltsToPh() that the doc's
+// formatting had removed are restored. Review fixes (7 Dec, Copilot on #16/#17):
+// - a dose ends when its integrated volume reaches TARGET_DOSE_ML (the ramp no
+//   longer short-changes it), with MAX_DOSE_MS as a time cutoff;
+// - the total-ml cap is also checked during a dose, which stops at the cap;
+// - volume is integrated over the whole elapsed interval at the duty that was
+//   actually running (LEDC keeps pumping while the loop stalls);
+// - manual mode: asking for both pumps stores 0 for both, so the ack is honest.
 #pragma once
 #include <Arduino.h>
 #include <math.h>
@@ -72,8 +78,8 @@ constexpr float ML_PER_120S[2][4] = {
 // ---- Dosing (auto mode)
 constexpr uint8_t PUMP_DUTY_INDEX[2] = {1, 1};     // 50 % (~0.5 ml/s acid, ~0.56 ml/s alkali); 25 % barely turns
 constexpr float TARGET_DOSE_ML[2] = {0.5f, 0.5f};  // PLACEHOLDER: ml per dose, per pump
-constexpr uint32_t MIN_DOSE_MS = 200;              // dose time is clamped to this range
-constexpr uint32_t MAX_DOSE_MS = 5000;
+constexpr uint32_t MIN_DOSE_MS = 200;              // expected dose time is clamped to this range
+constexpr uint32_t MAX_DOSE_MS = 5000;             // hard cutoff: a dose never runs longer
 constexpr float DEADBAND_PH = 0.1f;
 constexpr uint32_t MIX_MS = 15000;                 // PLACEHOLDER: >= probe settling time after a dose
 constexpr uint8_t MAX_DOSES_PER_MIN = 4;
@@ -106,7 +112,8 @@ float dispensedMl[2] = {0.0f, 0.0f};      // estimated totals: [0] acid, [1] alk
 // ---- internal state
 uint8_t acidTarget = 0, baseTarget = 0;
 uint8_t manualAcid = 0, manualBase = 0;
-uint32_t doseMs[2] = {1000, 1000};
+uint32_t doseMs[2] = {1000, 1000};        // expected dose time (info only; dose ends on volume)
+float doseStartMl[2] = {0.0f, 0.0f};      // dispensedMl when the current dose started
 uint32_t doseStateStart = 0;
 uint32_t lastSampleMs = 0;
 uint32_t nextPumpUs = 0;
@@ -189,6 +196,7 @@ void setManualDuty(float acidFrac, float baseFrac) {
   if (!manualMode) return;
   manualAcid = (uint8_t)lroundf(constrain(acidFrac, 0.0f, 1.0f) * 255.0f);
   manualBase = (uint8_t)lroundf(constrain(baseFrac, 0.0f, 1.0f) * 255.0f);
+  if (manualAcid > 0 && manualBase > 0) manualAcid = manualBase = 0;  // never both at once
 }
 bool dosingAllowed(uint32_t now) {
   if (doseCount < PhConfig::MAX_DOSES_PER_MIN) return true;
@@ -202,6 +210,21 @@ void recordDose(uint32_t now) {
 void setDoseState(DoseState s) {
   doseState = s;
   doseStateStart = millis();
+  if (s == DOSE_ACID) doseStartMl[0] = dispensedMl[0];
+  if (s == DOSE_BASE) doseStartMl[1] = dispensedMl[1];
+}
+
+// A dose ends when its integrated volume reaches the target, at the total cap,
+// or at the MAX_DOSE_MS cutoff, whichever comes first.
+void checkDose(uint8_t pump, uint32_t now) {
+  using namespace PhConfig;
+  if (dispensedMl[pump] >= MAX_TOTAL_ML) {   // cap reached mid-dose: stop now
+    doseLimitReached = true;
+    setDoseState(DOSE_MIX);
+    return;
+  }
+  if (dispensedMl[pump] - doseStartMl[pump] >= TARGET_DOSE_ML[pump] ||
+      (uint32_t)(now - doseStateStart) >= MAX_DOSE_MS) setDoseState(DOSE_MIX);
 }
 void updateDosing() {
   using namespace PhConfig;
@@ -235,10 +258,10 @@ void updateDosing() {
       break;
     }
     case DOSE_ACID:
-      if ((uint32_t)(now - doseStateStart) >= doseMs[0]) setDoseState(DOSE_MIX);
+      checkDose(0, now);
       break;
     case DOSE_BASE:
-      if ((uint32_t)(now - doseStateStart) >= doseMs[1]) setDoseState(DOSE_MIX);
+      checkDose(1, now);
       break;
     case DOSE_MIX:
       if ((uint32_t)(now - doseStateStart) >= MIX_MS) setDoseState(DOSE_IDLE);
@@ -256,14 +279,14 @@ void updatePumps() {
   nextPumpUs = now + PUMP_TICK_US;
   const float dtS = (uint32_t)(now - lastPumpTickUs) / 1e6f;
   lastPumpTickUs = now;
+  // Volume first, over the whole interval, at the duty that was running
+  // during it (LEDC keeps the pump going even if the loop stalled).
+  dispensedMl[0] += mlPerSecond(0, acidPwm) * dtS;
+  dispensedMl[1] += mlPerSecond(1, basePwm) * dtS;
   acidPwm = (acidTarget > acidPwm) ? min<int>(acidPwm + PUMP_RAMP_STEP, acidTarget) : acidTarget;
   basePwm = (baseTarget > basePwm) ? min<int>(basePwm + PUMP_RAMP_STEP, baseTarget) : baseTarget;
   ledcWrite(ACID_PIN, acidPwm);
   ledcWrite(ALKALI_PIN, basePwm);
-  if (dtS > 0.0f && dtS < 0.5f) {   // ignore the first tick and long stalls
-    dispensedMl[0] += mlPerSecond(0, acidPwm) * dtS;
-    dispensedMl[1] += mlPerSecond(1, basePwm) * dtS;
-  }
 }
 void begin() {
   using namespace PhConfig;
@@ -294,6 +317,7 @@ void begin() {
   probeOk = false;
   doseLimitReached = false;
   dispensedMl[0] = dispensedMl[1] = 0.0f;
+  doseStartMl[0] = doseStartMl[1] = 0.0f;
   lastSampleMs = millis();
   nextPumpUs = lastPumpTickUs = micros();
 }
