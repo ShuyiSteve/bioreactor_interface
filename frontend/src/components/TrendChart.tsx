@@ -57,12 +57,28 @@ export default function TrendChart({
       }
     }
 
-    const x = (i: number) =>
-      PAD.left + (data.length <= 1 ? innerW / 2 : (i / (data.length - 1)) * innerW)
+    // Place points by time, so a sensor fault (rows dropped by the server) shows as a gap.
+    const t0 = data.length ? data[0].ts : 0
+    const span = data.length > 1 ? data[data.length - 1].ts - t0 : 0
+    const x = (ts: number) => PAD.left + (span > 0 ? ((ts - t0) / span) * innerW : innerW / 2)
     const y = (v: number) => PAD.top + (1 - (v - min) / (max - min)) * innerH
 
-    const line = data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${x(i).toFixed(1)} ${y(d.v).toFixed(1)}`).join(' ')
-    const area = `${line} L ${x(data.length - 1).toFixed(1)} ${(PAD.top + innerH).toFixed(1)} L ${PAD.left} ${(PAD.top + innerH).toFixed(1)} Z`
+    // Break the line where two points are much further apart than the usual step.
+    const steps = data.slice(1).map((d, i) => d.ts - data[i].ts).sort((a, b) => a - b)
+    const maxStep = steps.length ? 3 * steps[Math.floor(steps.length / 2)] : Infinity
+    const segments: SeriesPoint[][] = []
+    data.forEach((d, i) => {
+      if (i === 0 || d.ts - data[i - 1].ts > maxStep) segments.push([])
+      segments[segments.length - 1].push(d)
+    })
+
+    const base = (PAD.top + innerH).toFixed(1)
+    const segLine = (s: SeriesPoint[]) =>
+      s.map((d, i) => `${i === 0 ? 'M' : 'L'} ${x(d.ts).toFixed(1)} ${y(d.v).toFixed(1)}`).join(' ')
+    const line = segments.map(segLine).join(' ')
+    const area = segments
+      .map((s) => `${segLine(s)} L ${x(s[s.length - 1].ts).toFixed(1)} ${base} L ${x(s[0].ts).toFixed(1)} ${base} Z`)
+      .join(' ')
 
     const ticks = [0, 1 / 3, 2 / 3, 1].map((f) => ({
       y: PAD.top + innerH * f,
@@ -130,7 +146,7 @@ export default function TrendChart({
         {last && (
           <g>
             <circle
-              cx={geom.x(data.length - 1)}
+              cx={geom.x(last.ts)}
               cy={geom.y(last.v)}
               r="4"
               fill={color}
@@ -138,7 +154,7 @@ export default function TrendChart({
               strokeWidth="2"
             />
             <text
-              x={Math.min(geom.x(data.length - 1), W - PAD.right - 58)}
+              x={Math.min(geom.x(last.ts), W - PAD.right - 58)}
               y={geom.y(last.v) - 10}
               className="chart-last"
             >
