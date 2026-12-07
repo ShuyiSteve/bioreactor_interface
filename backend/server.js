@@ -166,6 +166,19 @@ function storeTelemetry(msg) {
   });
 }
 
+// When the potentiometer owns the temperature set point, show the knob's value
+// on the dashboard. Skipped while a dashboard command is unacknowledged, so
+// telemetry sent before the Nano applied it cannot undo the user's change.
+function followKnob(msg) {
+  if (msg?.sp_source !== 'potentiometer') return;
+  const pending = commandState(db.getLastCommand('setpoints'));
+  if (pending?.status === 'pending') return;
+  const temp = db.num(msg.setpoints?.temperature_C, NaN);
+  if (!(temp >= 25 && temp <= 35)) return;   // the broker is public: ignore anything out of spec
+  const cur = db.getSettings();
+  if (temp !== cur.temp) db.updateSettings({ ...cur, temp });
+}
+
 // ---------------------------------------------------------------------------
 // API routes
 // ---------------------------------------------------------------------------
@@ -381,6 +394,7 @@ mqttBridge.start({
   commandDeviceId: process.env.MQTT_DEVICE_ID || 'bio1',
   onTelemetry: (device, msg) => {
     storeTelemetry(msg);
+    followKnob(msg);
     if (device) markDeviceOnline(device);   // live data proves the link is up
   },
   onAck: (_device, msg) => {
