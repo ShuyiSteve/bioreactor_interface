@@ -319,14 +319,17 @@ disturb the Nano or the bridge. It needs no Nano pin of its own.
 
 | Area | Content |
 | --- | --- |
-| Header | `LIVE` (green) while telemetry arrives; `NO DATA` (red) after 5 s of silence |
-| Three columns | **TEMP** (°C, 1 dp), **pH** (2 dp), **RPM**: the window mean, with `SP …` (set point) underneath |
-| No value | `--`, e.g. before the first telemetry, or when `temperature_C` is `null` (thermistor fault) |
-| Four pills | `HEATER`, `ACID`, `ALKALI`, `STIRRER`: lit when that actuator's duty in the last 1 s window was above 0 |
+| Header | Mode chip (`AUTO` / `MANUAL`), set point source (`DASH` / `KNOB` / `BOOT`), and `LIVE` (green) or `NO DATA 12s` (red, seconds since the last telemetry) |
+| Three cards | **TEMP** (°C, 1 dp), **pH** (2 dp), **RPM**: the 1 s mean with `SP …` underneath. Green within tolerance of the set point (±0.5 °C, ±0.1 pH, ±20 RPM), amber outside, grey when the data is old |
+| No value | `--` when the mean is `null` (thermistor or pH probe fault) |
+| Four pills | `HEAT`, `ACID`, `BASE`, `STIR`: lit when that output ran in the last 1 s window |
+| Alarm bar | `ALL OK`, or the Nano's alarms in red, most serious first, one every 2 s when there are several |
 
-Set points come from the telemetry; the optional commands tap updates them as
-soon as the dashboard sends a change. Build with `esp32 by Espressif` 3.x,
-**TFT_eSPI** (TTGO T-Display pinout, see the sketch header) and **ArduinoJson 7**.
+Colours match the web dashboard, and each frame is drawn off-screen and pushed
+whole, so nothing flickers. Set points come from the telemetry and from the
+Nano's acks; the optional commands tap shows a change as soon as the dashboard
+sends it. Build with `esp32 by Espressif` 3.x, **TFT_eSPI** (TTGO T-Display
+pinout, see the sketch header) and **ArduinoJson 7**.
 
 ### Bridge settings
 
