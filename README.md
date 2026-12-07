@@ -20,7 +20,7 @@ ENGF0001 Challenge 2 · Team 8
 
 <br>
 
-<img src="docs/images/dashboard.png" alt="Live dashboard: temperature, pH and stirring cards, trend chart with set point line, set point sliders and actuator controls" width="900">
+<img src="docs/images/dashboard.png" alt="Live dashboard: temperature, pH and stirring speed cards with spec bars, a trend chart with the set point and tolerance band, the data log, set point sliders and actuator switches" width="900">
 
 <sub>The dashboard in simulation mode (<code>npm run dev</code>, no hardware needed).</sub>
 

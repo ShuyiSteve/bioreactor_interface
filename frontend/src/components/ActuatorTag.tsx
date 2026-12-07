@@ -6,8 +6,8 @@ interface ActuatorTagProps {
 
 export default function ActuatorTag({ label, on, kind }: ActuatorTagProps) {
   return (
-    <span className={`actuator-tag ${kind} ${on ? 'on' : 'off'}`}>
-      <i className="actuator-dot" />
+    <span className={`act ${kind} ${on ? 'on' : ''}`} title={`${label} ${on ? 'on' : 'off'}`}>
+      <i aria-hidden="true" />
       {label}
     </span>
   )
