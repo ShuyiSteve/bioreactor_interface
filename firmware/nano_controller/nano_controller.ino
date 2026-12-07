@@ -371,14 +371,21 @@ void applyCommand(const JsonDocument& cmd) {
       // The server always resends all set points, so while the knob is in
       // charge a temperature only reclaims control if the dashboard CHANGED it
       // (otherwise a pH or RPM change would drag the temperature back).
+      // "Changed" means different from the last value the server sent AND from
+      // the set point now in use: the ack reports the knob's value and the
+      // server stores it, so the server may echo the knob's own value back.
       bool tempGiven = !p["temperature_C"].isNull();
-      bool tempChanged = tempGiven && (!isfinite(lastDashTempC) || fabsf(t - lastDashTempC) > 0.05f);
-      if (tempGiven) lastDashTempC = t;
+      bool tempChanged = tempGiven &&
+                         fabsf(t - Heating::activeSetpointC) > 0.05f &&
+                         (!isfinite(lastDashTempC) || fabsf(t - lastDashTempC) > 0.05f);
       if (tempGiven && (!potInCharge || tempChanged)) {
         potInCharge = false;  // dashboard owns the temperature
         Heating::setSetpointC(t);
         if (POT_FITTED) potRefC = readPotC();  // knob must move 0.5 C from HERE to take over
       }
+      // Remember what the server will hold after this ack: the dashboard's
+      // value, or the knob's while the knob stays in charge.
+      if (tempGiven) lastDashTempC = potInCharge ? Heating::activeSetpointC : t;
       Ph::setSetpointPh(ph);  // already range-checked above
       if (r != setpointRpm || stallAlarm) resetStall();  // a new RPM set point clears a stall
       setpointRpm = r;
