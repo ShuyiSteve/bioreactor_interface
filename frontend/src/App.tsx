@@ -9,6 +9,7 @@ import type {
   SeriesPoint,
   Status,
 } from './types'
+import { COLORS } from './theme'
 import StatCard from './components/StatCard'
 import ActuatorTag from './components/ActuatorTag'
 import TrendChart from './components/TrendChart'
@@ -18,14 +19,38 @@ import DataLog from './components/DataLog'
 
 const PARAM_META: Record<
   Param,
-  { label: string; color: string; chartUnit: string; decimals: number; domain: [number, number]; band: number }
+  {
+    label: string
+    color: string
+    chartUnit: string
+    unit: string
+    decimals: number
+    domain: [number, number]
+    band: number
+  }
 > = {
-  temp: { label: 'Temperature', color: '#ff7a59', chartUnit: '°C', decimals: 1, domain: [18, 38], band: 0.5 },
-  ph: { label: 'pH', color: '#3ddc97', chartUnit: '', decimals: 2, domain: [3, 7], band: 0.2 },
-  rpm: { label: 'Stirring speed', color: '#6ea8ff', chartUnit: ' RPM', decimals: 0, domain: [0, 1600], band: 20 },
+  temp: { label: 'Temperature', color: COLORS.temp, chartUnit: ' °C', unit: '°C', decimals: 1, domain: [18, 38], band: 0.5 },
+  ph: { label: 'pH', color: COLORS.ph, chartUnit: '', unit: '', decimals: 2, domain: [3, 7], band: 0.2 },
+  rpm: { label: 'Stirring speed', color: COLORS.rpm, chartUnit: ' RPM', unit: 'RPM', decimals: 0, domain: [0, 1600], band: 20 },
 }
 
 const RANGES = ['5m', '15m', '1h', '6h'] as const
+
+// Alarm strings from nano_controller, in plain words for the banner.
+const ALARM_TEXT: Record<string, string> = {
+  over_temp: 'Over-temperature (40 °C trip)',
+  temp_sensor_fault: 'Temperature sensor fault',
+  heater_pwm_fault: 'Heater PWM fault',
+  stall: 'Stirrer stall',
+  ph_probe_fault: 'pH probe fault',
+  ph_dose_limit: 'pH dose limit reached',
+}
+
+const SOURCE_TEXT: Record<string, string> = {
+  dashboard: 'Dashboard',
+  potentiometer: 'Knob',
+  default: 'Defaults',
+}
 
 function usePoll<T>(
   fn: () => Promise<T>,
@@ -62,21 +87,8 @@ function usePoll<T>(
   return { value, error }
 }
 
-function fmtVal(v: number | null | undefined, decimals: number) {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
-  return v.toFixed(decimals)
-}
-
-function deviationText(
-  actual: number | null | undefined,
-  target: number,
-  decimals: number,
-  unit: string,
-  tolerance: number,
-) {
-  if (actual === null || actual === undefined) return { text: '—', ok: true }
-  const d = Math.abs(actual - target)
-  return { text: `± ${d.toFixed(decimals)} ${unit}`.trim(), ok: d <= tolerance }
+function fmtClock(ts: number | string) {
+  return new Date(ts).toLocaleTimeString([], { hour12: false })
 }
 
 export default function App() {
@@ -132,65 +144,89 @@ export default function App() {
     }
   }
 
-  const tempDev = deviationText(latest?.temperature, setpoints?.temp ?? 30, 1, '°C', 0.5)
-  const phDev = deviationText(latest?.ph, setpoints?.ph ?? 5, 2, '', 0.2)
-  const rpmDev = deviationText(latest?.rpm, setpoints?.rpm ?? 1000, 0, 'RPM', 20)
-
-  const lastSeen = status?.device.lastSeen
-    ? new Date(status.device.lastSeen).toLocaleTimeString([], { hour12: false })
-    : null
+  const lastSeen = status?.device.lastSeen ? fmtClock(status.device.lastSeen) : null
+  const link = !status ? 'wait' : online ? 'live' : 'off'
 
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-dot" />
-          <h1>Bioreactor Control</h1>
-        </div>
-        <div className="topbar-right">
-          <span className={`conn ${online ? 'conn-ok' : 'conn-off'}`}>
-            <i className="conn-dot" />
-            {online ? 'Device connected' : 'Device offline'}
-          </span>
-          {lastSeen && <span className="conn-meta">last seen {lastSeen}</span>}
-          {spSource && <span className="conn-meta">set points from {spSource}</span>}
+        <div className="topbar-inner">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true" />
+            <span className="brand-name">Bioreactor</span>
+            <span className="brand-sub">Team 8</span>
+          </div>
+          <div className="status">
+            {spSource && (
+              <span className="status-item">
+                Set points <strong>{SOURCE_TEXT[spSource] ?? spSource}</strong>
+              </span>
+            )}
+            {setpoints && (
+              <span className="status-item">
+                Mode <strong>{setpoints.mode === 'auto' ? 'Auto' : 'Manual'}</strong>
+              </span>
+            )}
+            {lastSeen && <span className="status-item mono">{lastSeen}</span>}
+            <span className={`link link-${link}`} role="status">
+              <i aria-hidden="true" />
+              {link === 'wait' ? 'Connecting' : link === 'live' ? 'Live' : 'Offline'}
+            </span>
+          </div>
         </div>
       </header>
 
-      <main className="layout">
-        {error && <div className="banner error">⚠ {error}</div>}
-        {status && !online && (
-          <div className="banner warn" role="status">
-            Device offline. The Nano keeps controlling with its last set points; changes sent now will not be confirmed.
-          </div>
-        )}
-        {alarms.length > 0 && (
-          <div className="banner error" role="alert">
-            ⚠ Alarms: {alarms.join(', ')}
+      <main className="page">
+        {(alarms.length > 0 || (status && !online) || error) && (
+          <div className="notices">
+            {alarms.length > 0 && (
+              <div className="notice danger" role="alert">
+                <strong>{alarms.length === 1 ? 'Alarm' : `${alarms.length} alarms`}</strong>
+                <span>{alarms.map((a) => ALARM_TEXT[a] ?? a).join(' · ')}</span>
+              </div>
+            )}
+            {status && !online && (
+              <div className="notice warn" role="status">
+                <strong>Device offline</strong>
+                <span>
+                  The Nano keeps controlling with its last set points; changes sent now will not be
+                  confirmed.
+                </span>
+              </div>
+            )}
+            {error && (
+              <div className="notice danger">
+                <strong>Server unreachable</strong>
+                <span>{error}</span>
+              </div>
+            )}
           </div>
         )}
 
-        <section className="stats-grid">
+        <section className="metrics" aria-label="Live readings">
           <StatCard
             label="Temperature"
-            value={fmtVal(latest?.temperature, 1)}
             unit="°C"
-            accent={PARAM_META.temp.color}
-            setpoint={`${(setpoints?.temp ?? 30).toFixed(1)} °C`}
-            deviation={tempDev.text}
-            tone={tempDev.ok ? 'ok' : 'warn'}
-            actuators={
-              <ActuatorTag label="Heater" on={!!control?.heater} kind="heater" />
-            }
+            accent={COLORS.temp}
+            value={latest?.temperature}
+            decimals={1}
+            setpoint={setpoints?.temp}
+            setpointDecimals={1}
+            tolerance={0.5}
+            range={[25, 35]}
+            actuators={<ActuatorTag label="Heater" on={!!control?.heater} kind="heater" />}
           />
           <StatCard
             label="pH"
-            value={fmtVal(latest?.ph, 2)}
+            keepCase
             unit=""
-            accent={PARAM_META.ph.color}
-            setpoint={`pH ${(setpoints?.ph ?? 5).toFixed(1)}`}
-            deviation={phDev.text}
-            tone={phDev.ok ? 'ok' : 'warn'}
+            accent={COLORS.ph}
+            value={latest?.ph}
+            decimals={2}
+            setpoint={setpoints?.ph}
+            setpointDecimals={1}
+            tolerance={0.2}
+            range={[3, 7]}
             actuators={
               <>
                 <ActuatorTag label="Acid" on={!!control?.pump_acid} kind="acid" />
@@ -200,96 +236,110 @@ export default function App() {
           />
           <StatCard
             label="Stirring speed"
-            value={fmtVal(latest?.rpm == null ? null : Math.round(latest.rpm), 0)}
             unit="RPM"
-            accent={PARAM_META.rpm.color}
-            setpoint={`${Math.round(setpoints?.rpm ?? 1000)} RPM`}
-            deviation={rpmDev.text}
-            tone={rpmDev.ok ? 'ok' : 'warn'}
-            actuators={
-              <ActuatorTag label="Stirrer" on={!!control?.stirrer} kind="stirrer" />
-            }
+            accent={COLORS.rpm}
+            value={latest?.rpm == null ? null : Math.round(latest.rpm)}
+            decimals={0}
+            setpoint={setpoints?.rpm}
+            setpointDecimals={0}
+            tolerance={20}
+            range={[500, 1500]}
+            actuators={<ActuatorTag label="Stirrer" on={!!control?.stirrer} kind="stirrer" />}
           />
         </section>
 
-        <section className="panel chart-panel">
-          <div className="chart-head">
-            <div className="tabs">
-              {(Object.keys(PARAM_META) as Param[]).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className={`tab ${p === param ? 'active' : ''}`}
-                  style={p === param ? { '--tab': PARAM_META[p].color } as CSSProperties : undefined}
-                  onClick={() => setParam(p)}
-                >
-                  {PARAM_META[p].label}
-                </button>
-              ))}
-            </div>
-            <div className="range-tabs">
-              {RANGES.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  className={`range-tab ${r === range ? 'active' : ''}`}
-                  onClick={() => setRange(r)}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-          </div>
-          <TrendChart
-            data={series}
-            color={meta.color}
-            unit={meta.chartUnit}
-            decimals={meta.decimals}
-            domain={meta.domain}
-            reference={reference}
-            band={meta.band}
-          />
-        </section>
-
-        <div className="side-grid">
-          {setpoints && (
-            <SetpointPanel
-              setpoints={setpoints}
-              command={status?.setpointCommand ?? null}
-              busy={busy}
-              onApply={applySetpoints}
-            />
-          )}
-          {control && setpoints && (
-            <ControlPanel
-              control={control}
-              mode={setpoints.mode}
-              busy={busy}
-              onToggle={toggleControl}
-              onModeChange={changeMode}
-            />
-          )}
-        </div>
-
-        <DataLog rows={log} />
-
-        <section className="panel events-panel">
-          <div className="panel-head">
-            <h2>Activity</h2>
-            <span className="panel-note">Recent events</span>
-          </div>
-          <ul className="events-list">
-            {events.length === 0 && <li className="empty">No events yet.</li>}
-            {events.map((ev) => (
-              <li key={`${ev.ts}-${ev.message}`} className="event-item">
-                <span className="mono event-time">
-                  {new Date(ev.ts).toLocaleTimeString([], { hour12: false })}
+        <div className="columns">
+          <div className="col-main">
+            <section className="card chart-card">
+              <div className="chart-head">
+                <div className="tabs" role="tablist" aria-label="Quantity">
+                  {(Object.keys(PARAM_META) as Param[]).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      role="tab"
+                      aria-selected={p === param}
+                      className={`tab ${p === param ? 'active' : ''}`}
+                      style={{ '--tab': PARAM_META[p].color } as CSSProperties}
+                      onClick={() => setParam(p)}
+                    >
+                      {PARAM_META[p].label}
+                    </button>
+                  ))}
+                </div>
+                <div className="segmented" role="group" aria-label="Time range">
+                  {RANGES.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      aria-pressed={r === range}
+                      className={r === range ? 'active' : ''}
+                      onClick={() => setRange(r)}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <TrendChart
+                data={series}
+                color={meta.color}
+                unit={meta.chartUnit}
+                decimals={meta.decimals}
+                domain={meta.domain}
+                reference={reference}
+                band={meta.band}
+              />
+              <div className="chart-legend" style={{ '--accent': meta.color } as CSSProperties}>
+                <span className="lg-line">Measured</span>
+                <span className="lg-ref">Set point</span>
+                <span className="lg-band">
+                  Tolerance ±{meta.band}
+                  {meta.unit ? ` ${meta.unit}` : ''}
                 </span>
-                <span className="event-msg">{ev.message}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
+              </div>
+            </section>
+
+            <DataLog rows={log} />
+          </div>
+
+          <aside className="col-side">
+            {setpoints && (
+              <SetpointPanel
+                setpoints={setpoints}
+                command={status?.setpointCommand ?? null}
+                busy={busy}
+                onApply={applySetpoints}
+              />
+            )}
+            {control && setpoints && (
+              <ControlPanel
+                control={control}
+                mode={setpoints.mode}
+                busy={busy}
+                onToggle={toggleControl}
+                onModeChange={changeMode}
+              />
+            )}
+
+            <section className="card">
+              <div className="card-head">
+                <h2>Activity</h2>
+                <span className="card-note">Recent events</span>
+              </div>
+              <ul className="events">
+                {events.length === 0 && <li className="empty">No events yet.</li>}
+                {events.map((ev) => (
+                  <li key={`${ev.ts}-${ev.message}`} className={`event ${ev.level}`}>
+                    <i aria-hidden="true" />
+                    <span className="event-time mono">{fmtClock(ev.ts)}</span>
+                    <span className="event-msg">{ev.message}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </aside>
+        </div>
       </main>
     </div>
   )

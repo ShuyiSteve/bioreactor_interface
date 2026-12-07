@@ -13,29 +13,33 @@ function fmtNum(v: number | null | undefined, decimals: number) {
   return v.toFixed(decimals)
 }
 
-function StateChip({ on, label }: { on: boolean; label: string }) {
-  return <span className={`chip ${on ? 'chip-on' : 'chip-off'}`}>{label}</span>
+function State({ on, kind, label }: { on: boolean; kind: string; label: string }) {
+  return (
+    <span className={`state ${kind} ${on ? 'on' : ''}`} title={`${label} ${on ? 'on' : 'off'}`}>
+      <span className="sr-only">{on ? 'on' : 'off'}</span>
+    </span>
+  )
 }
 
 export default function DataLog({ rows }: DataLogProps) {
   return (
-    <section className="panel log-panel">
-      <div className="panel-head">
+    <section className="card log-card">
+      <div className="card-head">
         <h2>Data log</h2>
-        <span className="panel-note">Stored in SQLite</span>
+        <span className="card-note">Latest {rows.length} samples · stored in SQLite</span>
       </div>
       <div className="table-scroll">
         <table className="log-table">
           <thead>
             <tr>
               <th>Time</th>
-              <th className="num">Temp (°C)</th>
-              <th className="num">pH</th>
+              <th className="num">Temp °C</th>
+              <th className="num keep-case">pH</th>
               <th className="num">RPM</th>
-              <th>Heater</th>
-              <th>Acid</th>
-              <th>Alkali</th>
-              <th>Stirrer</th>
+              <th className="center">Heater</th>
+              <th className="center">Acid</th>
+              <th className="center">Alkali</th>
+              <th className="center">Stirrer</th>
             </tr>
           </thead>
           <tbody>
@@ -52,10 +56,10 @@ export default function DataLog({ rows }: DataLogProps) {
                 <td className="num">{fmtNum(r.temperature, 2)}</td>
                 <td className="num">{fmtNum(r.ph, 2)}</td>
                 <td className="num">{fmtNum(r.rpm == null ? null : Math.round(r.rpm), 0)}</td>
-                <td><StateChip on={!!r.heater} label={r.heater ? 'ON' : 'OFF'} /></td>
-                <td><StateChip on={!!r.pump_acid} label={r.pump_acid ? 'ON' : 'OFF'} /></td>
-                <td><StateChip on={!!r.pump_alkali} label={r.pump_alkali ? 'ON' : 'OFF'} /></td>
-                <td><StateChip on={!!r.stirrer} label={r.stirrer ? 'ON' : 'OFF'} /></td>
+                <td className="center"><State on={!!r.heater} kind="heater" label="Heater" /></td>
+                <td className="center"><State on={!!r.pump_acid} kind="acid" label="Acid pump" /></td>
+                <td className="center"><State on={!!r.pump_alkali} kind="alkali" label="Alkali pump" /></td>
+                <td className="center"><State on={!!r.stirrer} kind="stirrer" label="Stirrer" /></td>
               </tr>
             ))}
           </tbody>

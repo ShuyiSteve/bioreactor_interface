@@ -9,10 +9,10 @@ interface ControlPanelProps {
 }
 
 const TOGGLES = [
-  { key: 'heater', label: 'Heater', desc: '3 Ω · 30 W heating element', kind: 'heater' },
+  { key: 'heater', label: 'Heater', desc: '3 Ω · 30 W element', kind: 'heater' },
   { key: 'stirrer', label: 'Stirrer', desc: '500–1500 RPM motor', kind: 'stirrer' },
-  { key: 'pump_acid', label: 'Acid pump', desc: '6 V peristaltic pump', kind: 'acid' },
-  { key: 'pump_alkali', label: 'Alkali pump', desc: '6 V peristaltic pump', kind: 'alkali' },
+  { key: 'pump_acid', label: 'Acid pump', desc: '6 V peristaltic', kind: 'acid' },
+  { key: 'pump_alkali', label: 'Alkali pump', desc: '6 V peristaltic', kind: 'alkali' },
 ] as const
 
 export default function ControlPanel({
@@ -24,13 +24,14 @@ export default function ControlPanel({
 }: ControlPanelProps) {
   const auto = mode === 'auto'
   return (
-    <section className="panel">
-      <div className="panel-head">
+    <section className="card">
+      <div className="card-head">
         <h2>Actuators</h2>
-        <div className="mode-switch" role="group" aria-label="Control mode">
+        <div className="segmented" role="group" aria-label="Control mode">
           <button
             type="button"
-            className={`mode-btn ${auto ? 'active' : ''}`}
+            className={auto ? 'active' : ''}
+            aria-pressed={auto}
             onClick={() => onModeChange('auto')}
             disabled={busy}
           >
@@ -38,7 +39,8 @@ export default function ControlPanel({
           </button>
           <button
             type="button"
-            className={`mode-btn ${!auto ? 'active' : ''}`}
+            className={!auto ? 'active' : ''}
+            aria-pressed={!auto}
             onClick={() => onModeChange('manual')}
             disabled={busy}
           >
@@ -47,14 +49,11 @@ export default function ControlPanel({
         </div>
       </div>
 
-      {auto ? (
-        <p className="panel-note auto-note">
-          Automatic mode — the controller on the ESP32 drives the actuators to hold the
-          set points. Switch to Manual to override.
-        </p>
-      ) : (
-        <p className="panel-note">Manual mode — you are overriding the controller.</p>
-      )}
+      <p className={`mode-note ${auto ? '' : 'manual'}`}>
+        {auto
+          ? 'The Nano drives the outputs to hold the set points. Switch to Manual to override.'
+          : 'Manual override: the outputs follow these switches.'}
+      </p>
 
       <div className="toggle-list">
         {TOGGLES.map((t) => {
