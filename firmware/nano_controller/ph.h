@@ -61,15 +61,16 @@ constexpr uint8_t PH_AVG_N = 10;         // dosing uses the mean of the last 1 s
 constexpr float MIN_SETPOINT_PH = 3.0f;
 constexpr float MAX_SETPOINT_PH = 7.0f;
 constexpr float INITIAL_SETPOINT_PH = 5.0f;
-// ---- Pump test results: PLACEHOLDER, replace with measured ml in 120 s.
-// Row 0 = acid pump, row 1 = alkali pump. Columns = 25 %, 50 %, 75 %, 100 % power.
+// ---- Pump test results: measured ml in 120 s (pH tab, Pump tests, 7 Dec).
+// Row 0 = acid pump (A, D4), row 1 = alkali pump (B, D5): confirm tube -> bottle.
+// Columns = 25 %, 50 %, 75 %, 100 % power.
 constexpr uint8_t TEST_PWM[4] = {64, 128, 191, 255};
 constexpr float ML_PER_120S[2][4] = {
-  {10.0f, 20.0f, 30.0f, 40.0f},   // acid
-  {10.0f, 20.0f, 30.0f, 40.0f}    // alkali
+  {3.0f, 60.0f, 85.0f, 85.0f},    // acid: 100 % NOT measured yet, 75 % value copied (rerun)
+  {0.0f, 67.0f, 102.0f, 106.0f}   // alkali: 25 % logged as 0 (recheck)
 };
 // ---- Dosing (auto mode)
-constexpr uint8_t PUMP_DUTY_INDEX[2] = {1, 1};     // PLACEHOLDER: column used per pump (1 = 50 %)
+constexpr uint8_t PUMP_DUTY_INDEX[2] = {1, 1};     // 50 % (~0.5 ml/s acid, ~0.56 ml/s alkali); 25 % barely turns
 constexpr float TARGET_DOSE_ML[2] = {0.5f, 0.5f};  // PLACEHOLDER: ml per dose, per pump
 constexpr uint32_t MIN_DOSE_MS = 200;              // dose time is clamped to this range
 constexpr uint32_t MAX_DOSE_MS = 5000;
