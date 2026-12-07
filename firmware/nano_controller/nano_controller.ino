@@ -99,10 +99,9 @@ float potNowC = NAN;                 // live knob reading (for the status line)
 // ================================================================ stirring
 // From firmware/stirring/stirring_pi (Lily, Yiwen).
 const float PULSES_PER_REV = 70.0f;  // confirmed with the tachometer
-// TODO (Lily): put your tuned gains here. These are the bench sketch's
-// starting values, in PWM counts (0..1023) per RPM.
-float stirKp = 0.5f;
-float stirKi = 0.2f;
+// Tuned by Lily on the rig (7 Dec), in PWM counts (0..1023) per RPM.
+float stirKp = 0.6f;
+float stirKi = 2.5f;
 const int STIR_PWM_BITS = 10;
 const int STIR_PWM_MAX = 1023;
 const int STIR_PWM_FREQ = 7800;
