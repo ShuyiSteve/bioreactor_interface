@@ -11,11 +11,13 @@
  *            (MAX_PWM 153), over-temperature trip at 40 C, sensor-fault cut-out.
  *   Stirring (from firmware/stirring/stirring_pi, Lily/Yiwen): Hall sensor at
  *            70 pulses/rev, PI on RPM every 10 ms, PWM ramp limit, stall alarm.
- *   pH       (ph.h, Matt's module from the plan doc, 7 Dec): trimmed-mean
- *            probe reads, dose / mix state machine, +-0.1 pH dead band,
- *            dose size in ml from the pump tests, ramped pump PWM, doses per
- *            minute capped, total-ml cap per pump,
- *            probe sanity check. Two-segment calibration from 18 Nov.
+ *   pH       (ph.h: Matt's module from the plan doc, 7 Dec, with the dosing
+ *            from the 9 Dec pH dosing test, sketch_dec9a.ino): 0.5 ml doses
+ *            at 50 % duty with 500 ms soft ramps (flat time corrected by the
+ *            9 Dec volume check), +-0.1 pH dead band, 120 s mixing wait
+ *            after each dose, 50 ml cap per pump, trimmed-mean
+ *            probe reads with a sanity check, two-segment calibration
+ *            (pH 4 / 7 / 10 = 1.26 / 1.86 / 2.60 V).
  *
  * Telemetry (every 1 s) and commands follow the agreed JSON in README.md:
  *   { device, seq, window{start,end,seconds,samples},
@@ -36,7 +38,8 @@
  *
  * USB serial (115200): one status line per second for bench testing.
  *   Bench commands (one per line): R reset stall, S<rpm> RPM set point
- *   (500-1500) in auto mode, M<pct> manual stirrer PWM 0-100 %, A auto mode.
+ *   (500-1500) in auto mode, M<pct> manual stirrer PWM 0-100 %, A auto mode,
+ *   P<cmd> pH bench commands from the dosing test (P alone lists them).
  *
  * Required: board package "esp32 by Espressif Systems" 3.x (board: Arduino
  * Nano ESP32), library ArduinoJson (Benoit Blanchon) 7.x.
@@ -51,7 +54,6 @@
 
 #define HEATING_INTEGRATED
 #include "heating.h"  // Heating:: (A0 thermistor, D3 heater)
-#define PH_INTEGRATED
 #include "ph.h"       // Ph:: (A1 probe, D4 acid pump, D5 alkali pump)
 
 // ---------------------------------------------------------------- identity
@@ -338,7 +340,7 @@ void enterMode(const String& m) {
   // Every actuator starts from off when the mode changes.
   Heating::manualDuty = 0.0f;
   manualMotorTarget = 0;
-  Ph::setManual(manual);  // pumps off, dosing back to idle
+  Ph::setManual(manual);  // pumps off; back in auto, dosing resumes after one mixing wait
   stirIntegral = 0.0f;
 }
 
@@ -436,6 +438,8 @@ void readCommands() {
 //   M<pct>   manual mode, stirrer at <pct>% PWM (0-100)   e.g. M100
 //            (entering manual mode turns the heater and pumps off)
 //   A        back to auto mode
+//   P<cmd>   pH bench commands (ph.h), e.g. P x, P a, P v a 20, P k a 9.6,
+//            P s5.0, P w60, P h, P r, P ?; P alone lists them
 String usbLine = "";
 void handleUsbLine(String s) {
   s.trim();
@@ -470,8 +474,10 @@ void handleUsbLine(String s) {
   } else if (c == 'A' && arg.length() == 0) {
     enterMode("auto");
     Serial.println("# usb: auto mode");
+  } else if (c == 'P') {
+    Ph::benchCommand(arg);
   } else {
-    Serial.println("# usb commands: R | S<500-1500> | M<0-100> | A");
+    Serial.println("# usb commands: R | S<500-1500> | M<0-100> | A | P<pH command>");
   }
 }
 
@@ -517,11 +523,11 @@ void updatePot() {
 }
 
 void printStatus() {
-  const char* doseNames[] = {"idle", "acid", "base", "mix"};
-  Serial.printf("T %.2f C (sp %.1f, heater %.2f%s%s) | pH %.2f (sp %.2f, %s%s) | RPM %.0f (sp %.0f, pwm %d%s) | %s\n",
+  Serial.printf("T %.2f C (sp %.1f, heater %.2f%s%s) | pH %.2f (%.3f V, sp %.2f, %s, A %.1f B %.1f ml%s) | RPM %.0f (sp %.0f, pwm %d%s) | %s\n",
                 Heating::temperatureC, Heating::activeSetpointC, Heating::heater_pwm,
                 Heating::sensorFault ? ", SENSOR FAULT" : "", Heating::overTempActive ? ", OVER TEMP" : "",
-                Ph::phAverage(), Ph::activeSetpointPh, doseNames[Ph::doseState],
+                Ph::phAverage(), Ph::probeVolts, Ph::activeSetpointPh, Ph::stateName(),
+                Ph::dispensedMl[0], Ph::dispensedMl[1],
                 Ph::probeOk ? (Ph::doseLimitReached ? ", DOSE LIMIT" : "") : ", PROBE FAULT",
                 measuredRpm, setpointRpm, motorPwm, stallAlarm ? ", STALL" : "", mode.c_str());
   if (POT_FITTED) Serial.printf("  knob %.1f C (%s)\n", potNowC, potInCharge ? "in charge" : "standby");
@@ -559,7 +565,7 @@ void loop() {
 
   Heating::updateHeating();  // runs every 250 ms on its own timer
   updateStirring();          // every 10 ms
-  Ph::update();              // samples at 10 Hz, doses, pumps every 10 ms
+  Ph::update();              // samples at 10 Hz, dose ramps every pass, decisions every 1 s
 
   unsigned long now = millis();
   if (now - lastSample >= SAMPLE_MS) {
