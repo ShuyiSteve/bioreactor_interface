@@ -41,6 +41,17 @@
  *     last update and the slope uses per-sample timestamps, so a delayed loop
  *     (WiFi/MQTT in nano_controller) no longer distorts I and D.
  *     BENCH_USE_POT selects the A2 knob in the standalone sketch (default off).
+ *  6. (2026-12-07, heating_final) Overshoot fix: the bath went to 35.9 C after
+ *     the heater cut out at 35 C. Data at 35.6 C showed the integral driving
+ *     itself to -0.18 to cancel the feedforward, i.e. only ~0.13 duty is
+ *     needed to hold 35 C, not 0.3. Changes:
+ *       - FF_PER_C 0.022 -> 0.010 (less power on the final approach);
+ *       - predictive cut-off: if temperature + slope * LOOKAHEAD_S reaches the
+ *         set-point, the heater is switched off early and the stored heat
+ *         coasts the bath up to the target;
+ *       - hard off above set-point 0.3 -> 0.15 C;
+ *       - integral band 1.0 -> 0.5 C and no upward integration while the
+ *         temperature is still rising, so I does not wind up on the approach.
  */
 namespace HeatingConfig {
 constexpr uint8_t HEATER_PIN = D3;
@@ -63,12 +74,14 @@ constexpr float BETA_K = 4220.0f; // datasheet fallback, used only if USE_TWO_PO
 //   2. Same at the HIGH end (~35-38 C)              -> CAL_HIGH_C / CAL_HIGH_OHM.
 //   3. Set USE_TWO_POINT_CAL = true, upload again.
 // Beta is then fitted from your own sensor, and TEMP_OFFSET_C should stay 0.
-// Fitted 2026-11-30 from the two points below: Beta ~= 3691 K, R(25 C) ~= 9.21 kOhm.
+// Fitted 2026-12-09 from the two points below: Beta ~= 3762 K, R(25 C) ~= 9.39 kOhm.
+// Each resistance is the mean of 11 consecutive 1 s readings at steady state.
+// (Previous fit 2026-11-30: 24.6 C / 9363 Ohm, 30.7 C / 7300 Ohm, Beta ~= 3691 K.)
 constexpr bool USE_TWO_POINT_CAL = true;
-constexpr float CAL_LOW_C = 24.6f;      // measured: reference thermometer
-constexpr float CAL_LOW_OHM = 9363.0f;  // measured: ntc_resistance_ohm at the same moment
-constexpr float CAL_HIGH_C = 30.7f;     // measured: reference thermometer
-constexpr float CAL_HIGH_OHM = 7300.0f; // measured: ntc_resistance_ohm at the same moment
+constexpr float CAL_LOW_C = 25.9f;      // measured: reference thermometer
+constexpr float CAL_LOW_OHM = 9040.0f;  // measured: ntc_resistance_ohm at the same moment
+constexpr float CAL_HIGH_C = 35.1f;     // measured: reference thermometer
+constexpr float CAL_HIGH_OHM = 6210.0f; // measured: ntc_resistance_ohm at the same moment
 constexpr float TEMP_OFFSET_C = 0.0f; // keep 0 after two-point calibration
 
 // false: 3V3 -> fixed R -> A0 -> NTC -> GND (previous bench drawing).
@@ -101,11 +114,19 @@ constexpr float KD_PER_C_PER_S = 6.0f; // duty per (C/s) of RISING temperature: 
 // so 0.3 / (35 - 21) ~= 0.022. Re-estimate if the volume or vessel changes:
 // read heater_pwm once the temperature is steady and divide by (setpoint - ambient).
 constexpr float AMBIENT_C = 21.0f;
-constexpr float FF_PER_C = 0.022f;
+// 2026-12-07: at 35 C the integral settled the total near 0.13 duty -> 0.13/14 ~= 0.010.
+constexpr float FF_PER_C = 0.010f;
 constexpr float I_MIN = -0.30f;          // integral may now go negative (FF too high)
 constexpr float I_MAX = 0.30f;
-constexpr float INTEGRAL_BAND_C = 1.0f;  // integrate only within +/-1 C of target
-constexpr float HARD_OFF_ABOVE_C = 0.3f; // force 0 when this far above target
+constexpr float INTEGRAL_BAND_C = 0.5f;  // integrate only within +/-0.5 C of target
+constexpr float HARD_OFF_ABOVE_C = 0.15f; // force 0 when this far above target
+// Predictive cut-off: heater off when temperature + slope * LOOKAHEAD_S >= set-point.
+// The heater and nearby water keep heating the bath for ~1 min after cut-off.
+// Raise this if it still overshoots, lower it if it stops short and creeps up slowly.
+constexpr float LOOKAHEAD_S = 45.0f;
+// Slopes below this (0.1 C/min) count as flat, so sensor noise at steady state
+// does not trigger the cut-off or freeze the integral.
+constexpr float RISING_SLOPE_C_PER_S = 0.1f / 60.0f;
 constexpr uint8_t SLOPE_WINDOW = 40;     // 40 x 250 ms = 10 s window for dT/dt (was 5 s)
 constexpr float MAX_DT_S = 2.0f;         // cap on the measured step used for the integral
 
@@ -155,6 +176,7 @@ bool calibrationApplied = false;
 // PID state / diagnostics.
 float pidP = 0.0f, pidI = 0.0f, pidD = 0.0f, pidFF = 0.0f;
 float slopeCPerS = 0.0f;
+float predictedC = NAN;
 float tempHistory[HeatingConfig::SLOPE_WINDOW];
 uint32_t timeHistoryMs[HeatingConfig::SLOPE_WINDOW]; // when each history sample was taken
 uint8_t historyIndex = 0;
@@ -186,6 +208,7 @@ bool firstUpdate = true;
 void resetPid() {
   pidP = pidI = pidD = pidFF = 0.0f;
   slopeCPerS = 0.0f;
+  predictedC = NAN;
   historyIndex = 0;
   historyCount = 0;
 }
@@ -420,13 +443,18 @@ void updateHeating() {
   const float unclamped = pidFF + pidP + pidI + pidD;
   const bool saturatedHigh = unclamped >= MAX_DUTY && error > 0.0f;
   const bool saturatedLow = unclamped <= 0.0f && error < 0.0f;
-  if (fabsf(error) <= INTEGRAL_BAND_C && !saturatedHigh && !saturatedLow) {
+  // Do not integrate upward while still rising: the stored heat will close the gap.
+  const bool risingToTarget = error > 0.0f && slopeCPerS > RISING_SLOPE_C_PER_S;
+  if (fabsf(error) <= INTEGRAL_BAND_C && !saturatedHigh && !saturatedLow && !risingToTarget) {
     pidI += KI_PER_C_S * error * dtS;
   }
   pidI = constrain(pidI, I_MIN, I_MAX);
 
   float duty = pidFF + pidP + pidI + pidD;
   if (temperatureC >= activeSetpointC + HARD_OFF_ABOVE_C) duty = 0.0f;
+  // Predictive cut-off: only while rising, so it never blocks recovery from below.
+  predictedC = temperatureC + fmaxf(slopeCPerS, 0.0f) * LOOKAHEAD_S;
+  if (slopeCPerS > RISING_SLOPE_C_PER_S && predictedC >= activeSetpointC) duty = 0.0f;
   duty = constrain(duty, 0.0f, MAX_DUTY);
   writeHeater((uint8_t)lroundf(duty * 255.0f));
 }
@@ -487,6 +515,7 @@ void report() {
   Serial.print(F(",\"i\":")); printNumber(Heating::pidI, 3);
   Serial.print(F(",\"d\":")); printNumber(Heating::pidD, 3);
   Serial.print(F(",\"slope_C_per_min\":")); printNumber(Heating::slopeCPerS * 60.0f, 2);
+  Serial.print(F(",\"predicted_C\":")); printNumber(Heating::predictedC, 2);
   Serial.print(F("},\"sensor_fault\":")); Serial.print(Heating::sensorFault ? F("true") : F("false"));
   Serial.print(F(",\"over_temperature\":")); Serial.print(Heating::overTempActive ? F("true") : F("false"));
   Serial.print(F(",\"pwm_fault\":")); Serial.print(Heating::pwmInitFault ? F("true") : F("false"));
