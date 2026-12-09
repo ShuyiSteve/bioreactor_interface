@@ -1,62 +1,44 @@
-// Stirring bench sketch (Lily, Yiwen), from the 23 Nov version in the shared plan.
-// Review fixes (25 Nov): PWM ramp limit with matching anti-windup, set point
-// clamped to 500-1500 RPM (0 = stop), default 1000 RPM.
+// Stirring bench sketch (Lily, Yiwen), latest version updated Dec 9.
 #include <Arduino.h>
+#include "driver/gpio.h"
 
-// ============================================================
-// Stirring motor: Hall-sensor RPM + PI speed control
-// Board: Arduino Nano ESP32
-//
-// Serial commands (115200 baud, end with Enter / newline):
-//   S<rpm>   set target speed, e.g. S1000   (turns auto-step off)
-//   A        toggle auto-step 1000 <-> 1500 RPM every 10 s
-//   P<val>   set Kp, e.g. P0.8
-//   I<val>   set Ki, e.g. I0.3
-//   R        reset stall alarm
-// Lines starting with "#" are info messages, the rest is plotter data.
-// ============================================================
 
-// ------------------------------------------------------------
-// 1. Configuration
-// ------------------------------------------------------------
-
-// Pins (D2 / D6 constants work with either pin-numbering setting)
-const byte HALL_PIN  = D2;   // Hall sensor signal, MUST be 3.3 V max
+const byte HALL_PIN  = D2;   // Hall sensor signal (3.3 V max!)
 const byte MOTOR_PIN = D6;   // PWM to MOSFET gate
 
-// TODO: set this to the value you MEASURE with the tachometer
-// (Moodle says 70, Tips PDF says 2)
+// 70 pulses per revolution of the geared-down shaft (course slide, "Connections")
 const float PULSES_PER_REV = 70;
 
-const int RPM_MIN = 500;    // spec range 500 to 1500 RPM (0 = stop)
-const int RPM_MAX = 1500;
-const float RPM_DEFAULT = 1000;
-
-// Ramp limit: the PWM may change by at most this many counts per 10 ms sample
-// (0 to full scale in about 2 s), so the gears never see a sudden jump.
-const int RAMP_MAX_STEP = 5;
-
-// Ignore pulses closer together than this (noise / bounce).
-// Computed for 2000 RPM so there is some headroom above RPM_MAX.
+// Ignore pulses implying a speed above this (noise filter, same idea as the course
+// code, which uses 1500). 1800 leaves headroom: your motor reached ~1340 RPM at full PWM.
+const int RPM_SENSOR_MAX = 1800;
 const unsigned long DEBOUNCE_US =
-  (unsigned long)(6e7 / 2000.0 / PULSES_PER_REV);
+  (unsigned long)(6e7 / RPM_SENSOR_MAX / PULSES_PER_REV);   // ~476 us
 
-// PWM (ESP32: any resolution, we use 10 bit -> 0..1023)
+const float SETPOINT_MAX = 1500;
+
+// PWM: 10 bit -> 0..1023 (= 0..5 V)
 const int PWM_BITS = 10;
 const int PWM_MAX  = 1023;
 const int PWM_FREQ = 7800;
 
 // Control loop timing
-const unsigned long SAMPLE_US  = 10000;    // 10 ms sampling period
-const unsigned long STOPPED_US = 100000;   // no pulse for 100 ms -> speed = 0
+const unsigned long SAMPLE_US  = 10000;    // 10 ms
+const unsigned long STOPPED_US = 100000;   // no pulse for 0.1 s -> speed = 0
+
+// PI gains. Chosen with a simulation of this motor (fitted to your measured
+// RPM-vs-PWM data): stable and small overshoot for a wide range of motor
+// time constants / gains. Change live with the P and I serial commands.
+float Kp = 0.6;
+float Ki = 2.5;
 
 // Stall alarm: PWM >= STALL_PWM_MIN and no Hall pulse for STALL_TIMEOUT_US
-const int STALL_PWM_MIN = 150;
-const unsigned long STALL_TIMEOUT_US = 500000;   // 0.5 s
+const int STALL_PWM_MIN = 300;
+const unsigned long STALL_TIMEOUT_US = 600000;   // 0.6 s
 
-// Auto set-point step test
-const float STEP_LOW  = 1000;
-const float STEP_HIGH = 1500;
+// Auto set-point step test (change live with L / H commands)
+float stepLow  = 1000;
+float stepHigh = 1500;
 const unsigned long STEP_PERIOD_MS = 10000;
 
 // Settling time definition: stays within +-SETTLE_BAND for SETTLE_HOLD_MS
@@ -67,10 +49,10 @@ const unsigned long SETTLE_HOLD_MS = 500;
 // 2. Variables
 // ------------------------------------------------------------
 
-// Shared with the interrupt (integers only, no float in the ISR)
-volatile unsigned long pulseT     = 0;   // time of last accepted pulse
+// Written by the interrupt (integers only)
+volatile unsigned long pulseT     = 0;   // time of last accepted pulse (us)
 volatile unsigned long prevPulseT = 0;
-volatile unsigned long periodAvg  = 0;   // filtered pulse period (us)
+volatile unsigned long periodAvg  = 0;   // filtered pulse period (us), 0 = unknown
 volatile unsigned long pulseCount = 0;
 
 // Timing
@@ -78,13 +60,11 @@ unsigned long prevTimeUs   = 0;
 unsigned long nextSampleUs = 0;
 
 // Speed
-float measSpeed = 0;     // raw RPM
-float meanSpeed = 0;     // smoothed RPM (for display / step metrics)
+float measSpeed = 0;     // raw RPM (used by the controller)
+float meanSpeed = 0;     // smoothed RPM (display + step metrics only)
 
 // PI controller
-float setpoint = 0;      // set in setup() via setSetpoint()
-float Kp = 0.5;          // initial gains, need tuning
-float Ki = 0.2;
+float setpoint = 0;
 float integral = 0;
 int   Vmotor = 0;
 
@@ -92,6 +72,14 @@ int   Vmotor = 0;
 bool stallAlarm = false;
 unsigned long stallRefUs = 0;
 unsigned long lastPulseSeen = 0;
+
+// Saturation warning
+unsigned long satStartMs = 0;
+bool satWarned = false;
+
+// Polling diagnostic (only used to explain a stall alarm)
+int lastLevel = -1;
+unsigned long pollToggles = 0;
 
 // LED (blinks once per revolution)
 unsigned long ledCountRef = 0;
@@ -109,17 +97,40 @@ unsigned long stepStartMs = 0, lastOutsideMs = 0;
 char cmdBuf[24];
 byte cmdLen = 0;
 
-void IRAM_ATTR freqcount();
+// ------------------------------------------------------------
+// 3. Hall sensor interrupt (integer maths only)
+// ------------------------------------------------------------
+
+void IRAM_ATTR hallISR(void *arg) {
+  unsigned long now = micros();
+  unsigned long interval = now - prevPulseT;
+
+  // Reject pulses that come too soon (implied speed above RPM_SENSOR_MAX = noise).
+  // Fixed limit on purpose: a limit relative to the current period can lock
+  // the reading at half speed while the motor accelerates.
+  if (interval <= DEBOUNCE_US) return;
+
+  pulseT = now;
+  prevPulseT = now;
+
+  if (interval > STOPPED_US) {
+    periodAvg = 0;                 // first pulse after a stop: no valid period yet
+  } else if (periodAvg == 0) {
+    periodAvg = interval;
+  } else {
+    periodAvg = periodAvg - (periodAvg >> 2) + (interval >> 2);   // 3/4 old + 1/4 new
+  }
+
+  pulseCount++;
+}
 
 // ------------------------------------------------------------
-// 3. Helpers
+// 4. Helpers
 // ------------------------------------------------------------
 
 void setSetpoint(float rpm) {
-  // 0 (or less) means stop; anything else is clamped to the spec range.
-  if (rpm <= 0) rpm = 0;
-  else if (rpm < RPM_MIN) rpm = RPM_MIN;
-  else if (rpm > RPM_MAX) rpm = RPM_MAX;
+  if (rpm < 0) rpm = 0;
+  if (rpm > SETPOINT_MAX) rpm = SETPOINT_MAX;
   if (rpm == setpoint) return;
 
   stepFrom = setpoint;
@@ -128,6 +139,8 @@ void setSetpoint(float rpm) {
   stepActive = true;
   stepStartMs = millis();
   lastOutsideMs = stepStartMs;
+  satWarned = false;
+  satStartMs = 0;
   setpoint = rpm;
 }
 
@@ -146,9 +159,20 @@ void processCommand(char *buf) {
       autoStep = !autoStep;
       if (autoStep) {
         lastStepMs = millis();
-        setSetpoint(STEP_LOW);
+        setSetpoint(stepLow);
       }
-      Serial.printf("# auto-step %s\n", autoStep ? "ON" : "OFF");
+      Serial.printf("# auto-step %s (%.0f <-> %.0f RPM)\n",
+                    autoStep ? "ON" : "OFF", stepLow, stepHigh);
+      break;
+
+    case 'L':
+      stepLow = val;
+      Serial.printf("# step low = %.0f RPM\n", stepLow);
+      break;
+
+    case 'H':
+      stepHigh = val;
+      Serial.printf("# step high = %.0f RPM\n", stepHigh);
       break;
 
     case 'P':
@@ -172,7 +196,7 @@ void processCommand(char *buf) {
       break;
 
     default:
-      Serial.println("# unknown command (S<rpm> A P<val> I<val> R)");
+      Serial.println("# unknown command (S A L H P I R)");
   }
 }
 
@@ -192,7 +216,7 @@ void handleSerial() {
 }
 
 // ------------------------------------------------------------
-// 4. Setup
+// 5. Setup
 // ------------------------------------------------------------
 
 void setup() {
@@ -206,21 +230,37 @@ void setup() {
   analogWriteFrequency(MOTOR_PIN, PWM_FREQ);
   analogWrite(MOTOR_PIN, 0);
 
-  attachInterrupt(digitalPinToInterrupt(HALL_PIN), freqcount, RISING);
+  // Real GPIO number of D2 (digitalPinToInterrupt gives the GPIO number on this core).
+  // Fallback 5 = GPIO of D2 on the Nano ESP32.
+  int hallGpio = digitalPinToInterrupt(HALL_PIN);
+  if (hallGpio < 0) hallGpio = 5;
 
-  setSetpoint(RPM_DEFAULT);   // initial target (1000 RPM, mid-range)
+  gpio_set_intr_type((gpio_num_t)hallGpio, GPIO_INTR_POSEDGE);
+  gpio_install_isr_service(0);                 // harmless if already installed
+  gpio_isr_handler_add((gpio_num_t)hallGpio, hallISR, NULL);
+
+  Serial.printf("# Hall interrupt on GPIO%d (D2), motor PWM on D6\n", hallGpio);
+
+  setSetpoint(500.0);   // initial target
 
   unsigned long now = micros();
-  prevTimeUs = now;              // avoids a huge deltaT on the first sample
+  prevTimeUs = now;     // avoids a huge deltaT on the first sample
   nextSampleUs = now + SAMPLE_US;
   stallRefUs = now;
 }
 
 // ------------------------------------------------------------
-// 5. Main loop
+// 6. Main loop
 // ------------------------------------------------------------
 
 void loop() {
+  // cheap polling of D2, only used to explain a stall alarm
+  int lvl = digitalRead(HALL_PIN);
+  if (lvl != lastLevel) {
+    lastLevel = lvl;
+    pollToggles++;
+  }
+
   handleSerial();
 
   unsigned long now = micros();
@@ -228,12 +268,15 @@ void loop() {
 
   float deltaT = (now - prevTimeUs) * 1e-6f;
   prevTimeUs = now;
-  nextSampleUs = now + SAMPLE_US;
+  nextSampleUs += SAMPLE_US;
+  if ((long)(now - nextSampleUs) > (long)(5 * SAMPLE_US)) {
+    nextSampleUs = now + SAMPLE_US;            // fell far behind: resync
+  }
 
   // ---- Auto set-point step ----
   if (autoStep && (millis() - lastStepMs >= STEP_PERIOD_MS)) {
     lastStepMs = millis();
-    setSetpoint(setpoint == STEP_LOW ? STEP_HIGH : STEP_LOW);
+    setSetpoint(setpoint == stepLow ? stepHigh : stepLow);
   }
 
   // ---- Read shared data safely ----
@@ -245,16 +288,16 @@ void loop() {
 
   // ---- Measured speed ----
   now = micros();
-  if (now - lastPulse > STOPPED_US || period == 0) {
+  if ((long)(now - lastPulse) > (long)STOPPED_US || period == 0) {
     measSpeed = 0;                       // motor stopped
   } else {
     measSpeed = 6e7f / ((float)period * PULSES_PER_REV);
   }
   meanSpeed = 0.1f * measSpeed + 0.9f * meanSpeed;
 
-  // ---- PI control ----
-  if (stallAlarm || setpoint == 0) {
-    Vmotor = stallAlarm ? 0 : max(0, Vmotor - RAMP_MAX_STEP);
+  // ---- PI control (uses raw measSpeed, as the course asks) ----
+  if (stallAlarm) {
+    Vmotor = 0;
     integral = 0;
   } else {
     float error = setpoint - measSpeed;
@@ -262,26 +305,20 @@ void loop() {
 
     float candidateIntegral = integral + error * deltaT;
     float candidateOutput = P + Ki * candidateIntegral;
-    int candidateTarget = constrain((int)candidateOutput, 0, PWM_MAX);
-    int candidateLimited = constrain(candidateTarget, Vmotor - RAMP_MAX_STEP, Vmotor + RAMP_MAX_STEP);
 
-    // Anti-windup: don't integrate while the output is held back, either by
-    // saturation (0 or PWM_MAX) or by the ramp limit, unless the error is
-    // pulling the output back in.
-    bool heldBySaturation = (candidateOutput > PWM_MAX && error > 0) ||
-                            (candidateOutput < 0 && error < 0);
-    bool heldByRamp = (candidateLimited != candidateTarget) &&
-                      ((candidateTarget > candidateLimited) == (error > 0));
-    if (!heldBySaturation && !heldByRamp) {
+    // Anti-windup: only integrate if the output is not saturated
+    // (or if the integral is pulling it back out of saturation)
+    if ((candidateOutput >= 0 && candidateOutput <= PWM_MAX) ||
+        (candidateOutput > PWM_MAX && error < 0) ||
+        (candidateOutput < 0 && error > 0)) {
       integral = candidateIntegral;
     }
 
     float controlOutput = P + Ki * integral;
-    int target = constrain((int)controlOutput, 0, PWM_MAX);
-    Vmotor = constrain(target, Vmotor - RAMP_MAX_STEP, Vmotor + RAMP_MAX_STEP);
+    Vmotor = constrain((int)controlOutput, 0, PWM_MAX);
 
     // ---- Stall detection ----
-    // Reference time restarts whenever a pulse arrives or PWM is low.
+    // The reference time restarts whenever a pulse arrives or PWM is low.
     if (Vmotor < STALL_PWM_MIN || lastPulse != lastPulseSeen) {
       lastPulseSeen = lastPulse;
       stallRefUs = now;
@@ -292,12 +329,29 @@ void loop() {
       Vmotor = 0;
       integral = 0;
       Serial.println("# STALL ALARM: no Hall pulses while driving. Motor stopped. Send R to reset.");
+      if (count == 0 && pollToggles > 20) {
+        Serial.println("# NOTE: D2 changes level but the interrupt never fired -> interrupt not attached to D2.");
+      }
+    }
+
+    // ---- Warn if the target is not reachable ----
+    // (anti-windup parks the output just below 1023, so test "near maximum")
+    if (Vmotor >= PWM_MAX - 10 && (setpoint - measSpeed) > SETTLE_BAND) {
+      if (satStartMs == 0) {
+        satStartMs = millis();
+      } else if (!satWarned && millis() - satStartMs > 2000) {
+        satWarned = true;
+        Serial.printf("# PWM at maximum: motor cannot reach %.0f RPM (now %.0f RPM). Lower the target.\n",
+                      setpoint, meanSpeed);
+      }
+    } else {
+      satStartMs = 0;
     }
   }
 
   analogWrite(MOTOR_PIN, Vmotor);
 
-  // ---- LED: blink once per revolution, solid ON when stall alarm ----
+  // ---- LED: blink once per revolution, solid ON during stall alarm ----
   if (stallAlarm) {
     digitalWrite(LED_BUILTIN, HIGH);
   } else {
@@ -336,28 +390,4 @@ void loop() {
   Serial.print(meanSpeed);
   Serial.print(",PWM:");
   Serial.println(Vmotor);
-}
-
-// ------------------------------------------------------------
-// 6. Hall sensor interrupt (integer maths only)
-// ------------------------------------------------------------
-
-void IRAM_ATTR freqcount() {
-  unsigned long now = micros();
-  unsigned long interval = now - prevPulseT;
-
-  if (interval > DEBOUNCE_US) {
-    pulseT = now;
-    prevPulseT = now;
-
-    // Filter the pulse period: 3/4 old + 1/4 new.
-    // Re-initialise after a long gap (motor was stopped / first pulse).
-    if (periodAvg == 0 || interval > STOPPED_US) {
-      periodAvg = interval;
-    } else {
-      periodAvg = periodAvg - (periodAvg >> 2) + (interval >> 2);
-    }
-
-    pulseCount++;
-  }
 }
