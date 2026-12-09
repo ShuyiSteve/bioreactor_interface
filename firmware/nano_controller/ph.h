@@ -8,6 +8,8 @@
 // - volume is integrated over the whole elapsed interval at the duty that was
 //   actually running (LEDC keeps pumping while the loop stalls);
 // - manual mode: asking for both pumps stores 0 for both, so the ack is honest.
+// 9 Dec (bench tests): acid 100 % measured (95 ml); VOL20_ML dose correction from
+// the 20-dose volume check; MIX_MS = 120 s as tested by Matt.
 #pragma once
 #include <Arduino.h>
 #include <math.h>
@@ -42,8 +44,7 @@
  *   Ph::activeSetpointPh, Ph::doseLimitReached (alarm "ph_dose_limit")
  *   Ph::dispensedMl[0]=acid, [1]=alkali (estimate from the pump tests)
  *
- * FILL IN before use (marked PLACEHOLDER): PhConfig::ML_PER_120S,
- * PUMP_DUTY_INDEX, TARGET_DOSE_ML, MIX_MS, MAX_TOTAL_ML.
+ * 9 Dec bench values (Matt): acid 100 % flow, VOL20_ML dose correction, MIX_MS.
  */
 namespace PhConfig {
 constexpr uint8_t PH_PIN = A1;
@@ -72,18 +73,21 @@ constexpr float INITIAL_SETPOINT_PH = 5.0f;
 // Columns = 25 %, 50 %, 75 %, 100 % power.
 constexpr uint8_t TEST_PWM[4] = {64, 128, 191, 255};
 constexpr float ML_PER_120S[2][4] = {
-  {3.0f, 60.0f, 85.0f, 85.0f},    // acid: 100 % NOT measured yet, 75 % value copied (rerun)
-  {0.0f, 67.0f, 102.0f, 106.0f}   // alkali: 25 % logged as 0 (recheck)
+  {3.0f, 60.0f, 85.0f, 95.0f},    // acid: 100 % measured 9 Dec (95 ml); 25 % barely turns
+  {0.0f, 67.0f, 102.0f, 106.0f}   // alkali: 25 % does not turn
 };
+// ---- Volume check (9 Dec): ml collected from 20 x 0.5 ml doses, per pump.
+// Scales the table above for short doses (start-up losses). 10.0 = no correction.
+constexpr float VOL20_ML[2] = {6.7f, 9.6f};         // 9 Dec: pump A (acid) 6.7 ml, pump B (alkali) 9.6 ml
 // ---- Dosing (auto mode)
 constexpr uint8_t PUMP_DUTY_INDEX[2] = {1, 1};     // 50 % (~0.5 ml/s acid, ~0.56 ml/s alkali); 25 % barely turns
-constexpr float TARGET_DOSE_ML[2] = {0.5f, 0.5f};  // PLACEHOLDER: ml per dose, per pump
+constexpr float TARGET_DOSE_ML[2] = {0.5f, 0.5f};  // ml per dose, per pump (as tested 9 Dec)
 constexpr uint32_t MIN_DOSE_MS = 200;              // expected dose time is clamped to this range
 constexpr uint32_t MAX_DOSE_MS = 5000;             // hard cutoff: a dose never runs longer
 constexpr float DEADBAND_PH = 0.1f;
-constexpr uint32_t MIX_MS = 15000;                 // PLACEHOLDER: >= probe settling time after a dose
+constexpr uint32_t MIX_MS = 120000;                // 9 Dec: 120 s wait after a dose held pH in Matt's test
 constexpr uint8_t MAX_DOSES_PER_MIN = 4;
-constexpr float MAX_TOTAL_ML = 50.0f;              // PLACEHOLDER: auto dosing stops per pump at this total
+constexpr float MAX_TOTAL_ML = 50.0f;              // auto dosing stops per pump at this total
 constexpr uint8_t PUMP_RAMP_STEP = 5;              // counts per 10 ms (gears strip on a sudden start)
 constexpr uint32_t PUMP_TICK_US = 10000;
 }
@@ -129,11 +133,11 @@ float mlPerSecond(uint8_t pump, uint8_t pwm) {
   float p0 = 0.0f, v0 = 0.0f;
   for (uint8_t i = 0; i < 4; ++i) {
     const float p1 = TEST_PWM[i], v1 = ML_PER_120S[pump][i];
-    if (pwm <= p1) return (v0 + (v1 - v0) * (pwm - p0) / (p1 - p0)) / 120.0f;
+    if (pwm <= p1) return (v0 + (v1 - v0) * (pwm - p0) / (p1 - p0)) / 120.0f * (VOL20_ML[pump] / 10.0f);
     p0 = p1;
     v0 = v1;
   }
-  return ML_PER_120S[pump][3] / 120.0f;
+  return ML_PER_120S[pump][3] / 120.0f * (VOL20_ML[pump] / 10.0f);
 }
 // Trimmed mean of ADC_READS reads: heater and motor PWM add noise.
 float readProbeMv() {
