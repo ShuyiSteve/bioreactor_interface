@@ -35,7 +35,8 @@
  *   bridge uses GPIO4 (RX2) and GPIO25 (TX2): see firmware/devkit_bridge.
  *
  * USB serial (115200): one status line per second for bench testing.
- *   Type R + Enter to reset a stall alarm.
+ *   Bench commands (one per line): R reset stall, S<rpm> RPM set point
+ *   (500-1500) in auto mode, M<pct> manual stirrer PWM 0-100 %, A auto mode.
  *
  * Required: board package "esp32 by Espressif Systems" 3.x (board: Arduino
  * Nano ESP32), library ArduinoJson (Benoit Blanchon) 7.x.
@@ -429,12 +430,59 @@ void readCommands() {
   }
 }
 
+// USB bench commands, one per line (Serial Monitor set to "New Line"):
+//   R        reset a stall alarm
+//   S<rpm>   RPM set point, 500-1500, and auto mode       e.g. S1500
+//   M<pct>   manual mode, stirrer at <pct>% PWM (0-100)   e.g. M100
+//            (entering manual mode turns the heater and pumps off)
+//   A        back to auto mode
+String usbLine = "";
+void handleUsbLine(String s) {
+  s.trim();
+  if (s.length() == 0) return;
+  char c = toupper(s[0]);
+  String arg = s.substring(1);
+  arg.trim();
+  float v = arg.toFloat();
+  bool numeric = arg.length() > 0 && (isDigit(arg[0]) || arg[0] == '.');
+
+  if (c == 'R' && arg.length() == 0) {
+    resetStall();
+    Serial.println("# stall alarm reset");
+  } else if (c == 'S') {
+    if (!numeric || v < RPM_MIN || v > RPM_MAX) {
+      Serial.printf("# S refused: RPM must be %.0f-%.0f\n", RPM_MIN, RPM_MAX);
+      return;
+    }
+    resetStall();
+    setpointRpm = v;
+    enterMode("auto");
+    Serial.printf("# usb: RPM set point %.0f, auto mode\n", setpointRpm);
+  } else if (c == 'M') {
+    if (!numeric || v < 0.0f || v > 100.0f) {
+      Serial.println("# M refused: PWM must be 0-100 %");
+      return;
+    }
+    enterMode("manual");
+    resetStall();
+    manualMotorTarget = (int)lroundf(v / 100.0f * STIR_PWM_MAX);
+    Serial.printf("# usb: manual mode, stirrer %.0f %% (pwm %d), heater and pumps off\n", v, manualMotorTarget);
+  } else if (c == 'A' && arg.length() == 0) {
+    enterMode("auto");
+    Serial.println("# usb: auto mode");
+  } else {
+    Serial.println("# usb commands: R | S<500-1500> | M<0-100> | A");
+  }
+}
+
 void readUsb() {
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == 'R' || c == 'r') {
-      resetStall();
-      Serial.println("# stall alarm reset");
+    if (c == '\n' || c == '\r') {
+      if (usbLine.length() > 0) handleUsbLine(usbLine);
+      usbLine = "";
+    } else if (usbLine.length() < 32) {
+      usbLine += c;
     }
   }
 }
