@@ -33,6 +33,9 @@ constexpr float FLOW_ML_S[2] = {0.335f, 0.536f};   // acid, alkali
 constexpr float ML_PER_PH[2] = {2.0f, 0.7f};       // acid, alkali: ml per pH of error
 constexpr float MIN_DOSE_ML = 0.3f, MAX_DOSE_ML = 2.0f;
 constexpr float MAX_TOTAL_ML = 50.0f;              // per pump
+// Manual mode volume: ml pumped in 120 s at 0/25/50/75/100 % duty (9 Dec flow test).
+constexpr float MANUAL_ML_120S[2][5] = {{0.0f, 3.0f, 60.0f, 85.0f, 95.0f},
+                                        {0.0f, 0.0f, 67.0f, 102.0f, 106.0f}};
 }
 namespace Ph {
 // ---- telemetry
@@ -46,7 +49,7 @@ float dispensedMl[2] = {0.0f, 0.0f};       // acid, alkali
 // ---- internal
 bool autoOn = true;
 int8_t running = -1;                       // pump dosing: 0 acid, 1 alkali, -1 none
-uint32_t doseEnd = 0, waitUntil = 0, lastSampleMs = 0, lastTickMs = 0;
+uint32_t doseEnd = 0, waitUntil = 0, lastSampleMs = 0, lastTickMs = 0, lastManualMs = 0;
 float phBuf[10];
 uint8_t phBufN = 0, phBufI = 0;
 void writePumps(uint8_t a, uint8_t b) {
@@ -55,7 +58,36 @@ void writePumps(uint8_t a, uint8_t b) {
   ledcWrite(PhConfig::ACID_PIN, a);
   ledcWrite(PhConfig::ALKALI_PIN, b);
 }
-void stopPumps() { running = -1; writePumps(0, 0); }
+// Never shortens a wait that is already running (e.g. the 120 s start-up wait).
+void extendWait(uint32_t until) {
+  if ((int32_t)(until - waitUntil) > 0) waitUntil = until;
+}
+// Any stop of an active dose (finished, probe fault, P x) starts the mixing wait.
+void stopPumps() {
+  if (running >= 0) extendWait(millis() + PhConfig::DOSE_WAIT_MS);
+  running = -1;
+  writePumps(0, 0);
+}
+// ml per second for pump p at duty 0..255 (linear between the test points).
+float manualMlPerS(uint8_t p, uint8_t pwm) {
+  const float x = pwm / 255.0f * 4.0f;
+  const uint8_t i = x >= 4.0f ? 3 : (uint8_t)x;
+  const float f = x - i;
+  const float ml = PhConfig::MANUAL_ML_120S[p][i] * (1.0f - f) + PhConfig::MANUAL_ML_120S[p][i + 1] * f;
+  return ml / 120.0f;
+}
+// Manual pumping counts towards the 50 ml cap; a pump at the cap is switched off.
+void accountManual(uint32_t now) {
+  const float dt = (now - lastManualMs) / 1000.0f;
+  lastManualMs = now;
+  if (!manualMode) return;
+  dispensedMl[0] += manualMlPerS(0, acidPwm) * dt;
+  dispensedMl[1] += manualMlPerS(1, basePwm) * dt;
+  bool capped = false;
+  if (dispensedMl[0] >= PhConfig::MAX_TOTAL_ML && manualAcid) { manualAcid = 0; capped = true; }
+  if (dispensedMl[1] >= PhConfig::MAX_TOTAL_ML && manualBase) { manualBase = 0; capped = true; }
+  if (capped) { doseLimitReached = true; writePumps(manualAcid, manualBase); }
+}
 // Mean of 16 reads without the 4 lowest and 4 highest (heater/motor noise).
 float readProbeMv() {
   uint32_t v[16];
@@ -99,6 +131,7 @@ void control(uint32_t now) {
   const uint8_t p = err > 0.0f ? 0 : 1;            // too high: acid, too low: alkali
   const float ml = constrain(fabsf(err) * ML_PER_PH[p], MIN_DOSE_ML, MAX_DOSE_ML);
   if (dispensedMl[p] + ml > MAX_TOTAL_ML) { doseLimitReached = true; return; }
+  doseLimitReached = false;
   dispensedMl[p] += ml;
   running = p;
   doseEnd = now + (uint32_t)(ml / FLOW_ML_S[p] * 1000.0f);
@@ -112,16 +145,20 @@ bool setSetpointPh(float v) {
 }
 // Dashboard manual mode: pumps follow the requested duty; never both at once.
 void setManual(bool manual) {
+  accountManual(millis());
   manualMode = manual;
   manualAcid = manualBase = 0;
   stopPumps();
-  waitUntil = millis() + PhConfig::DOSE_WAIT_MS;   // back in auto: let it settle first
+  extendWait(millis() + PhConfig::DOSE_WAIT_MS);   // back in auto: let it settle first
 }
 void setManualDuty(float acidFrac, float baseFrac) {
   if (!manualMode) return;
+  accountManual(millis());
   manualAcid = (uint8_t)lroundf(constrain(acidFrac, 0.0f, 1.0f) * 255.0f);
   manualBase = (uint8_t)lroundf(constrain(baseFrac, 0.0f, 1.0f) * 255.0f);
   if (manualAcid && manualBase) manualAcid = manualBase = 0;
+  if (dispensedMl[0] >= PhConfig::MAX_TOTAL_ML) manualAcid = 0;
+  if (dispensedMl[1] >= PhConfig::MAX_TOTAL_ML) manualBase = 0;
   writePumps(manualAcid, manualBase);
 }
 const char* stateName() {
@@ -140,6 +177,8 @@ void benchCommand(String c) {
     else Serial.println("# pH: set point must be 3-7");
   } else if (c == "x") {
     autoOn = false;
+    accountManual(millis());
+    manualAcid = manualBase = 0;
     stopPumps();
     Serial.println("# pH: pumps off, auto off (P h to restart)");
   } else if (c == "h") {
@@ -157,6 +196,7 @@ void begin() {
   ledcAttach(ALKALI_PIN, 1000, 8);
   stopPumps();
   waitUntil = millis() + STARTUP_WAIT_MS;
+  lastManualMs = millis();
 }
 // Call every pass of loop().
 void update() {
@@ -166,11 +206,9 @@ void update() {
     samplePh();
     if (!probeOk && running >= 0) stopPumps();  // probe fault stops a dose
   }
+  accountManual(now);
   if (manualMode) return;
-  if (running >= 0 && (int32_t)(now - doseEnd) >= 0) {
-    stopPumps();
-    waitUntil = now + PhConfig::DOSE_WAIT_MS;
-  }
+  if (running >= 0 && (int32_t)(now - doseEnd) >= 0) stopPumps();  // starts the 30 s wait
   if (now - lastTickMs >= 1000) { lastTickMs = now; control(now); }
 }
 }  // namespace Ph
